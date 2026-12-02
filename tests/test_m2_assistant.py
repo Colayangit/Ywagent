@@ -1,0 +1,324 @@
+"""M2-AC-01/02 集成单测（真金仓 + 真 Redis + 真 MinIO + 真 Milvus；TESTASST 前缀清理）。
+
+覆盖：
+- AC-01 assistant_config REST：PUT config 草稿 / POST publish（release_record(ASSISTANT)
+  快照 + 指针切换）/ GET active（无活动发布 → data null）；重复发布旧版本 SUPERSEDED。
+- 检索真实绑定：composition 绑定 core RetrievalPort 后，QA 能力对话引用命中
+  （citations.ready 携带文档引用）；embedding 未配置时向量通道降级（degraded
+  标注），精确/关键词通道仍可命中。
+- AC-02 数据维度：检索范围 = assistant_config.knowledge_set_ids ∩ 用户
+  resource_grant(KNOWLEDGE_SET) 授权（通配/收缩/未授权三态）。
+"""
+
+from __future__ import annotations
+
+import uuid
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import text
+
+from tests import m2ac_common as common
+
+pytestmark = pytest.mark.usefixtures("kingbase_engine")
+
+
+@pytest.fixture(autouse=True)
+def _cleanup(kingbase_engine):
+    collections: list[str] = []
+    yield collections
+    common.cleanup(kingbase_engine, collections=collections)
+
+
+@pytest.fixture()
+def collection(_cleanup) -> str:
+    name = f"embed_TESTASST_{uuid.uuid4().hex[:10]}"
+    _cleanup.append(name)
+    return name
+
+
+def _new_collection(_cleanup) -> str:
+    name = f"embed_TESTASST_{uuid.uuid4().hex[:10]}"
+    _cleanup.append(name)
+    return name
+
+
+# ---- AC-01 REST：草稿/发布/活动快照 ----------------------------------------------
+ALL_CODES = frozenset({"assistant:manage", "knowledge:manage", "knowledge:read"})
+
+
+@pytest.fixture()
+def client(monkeypatch):
+    from fastapi.responses import JSONResponse
+
+    from backend.core.api.v1.router import api_v1_router
+    from backend.shared.common.errors import ApiError
+    from backend.shared.security import deps as deps_mod
+    from backend.shared.security.deps import AuthContext
+
+    monkeypatch.setattr(
+        deps_mod, "decode_token",
+        lambda token, secret=None, algorithm=None: {"user_id": 990001, "perm_version": 1},
+    )
+    monkeypatch.setattr(
+        deps_mod, "resolve_from_claims",
+        lambda claims, use_cache=True: AuthContext(
+            user_id=990001, username="TESTASST-op", permission_codes=ALL_CODES),
+    )
+    app = FastAPI()
+    app.include_router(api_v1_router)
+
+    @app.exception_handler(ApiError)
+    async def _handler(request, exc):
+        return JSONResponse(status_code=exc.status_code, content=exc.envelope())
+
+    return TestClient(app, raise_server_exceptions=True)
+
+
+def test_assistant_config_rest_flow(client, sessionmaker_) -> None:
+    from backend.core.modules.release.service import ReleaseService
+    from backend.shared.persistence.base import transactional
+
+    # 草稿保存（新建）
+    resp = client.put("/api/v1/assistant/config", json={
+        "name": "TESTASST-cfg-1",
+        "capability_routes": {"QA": "ROUTE_QA", "RCA": "ROUTE_RCA"},
+        "knowledge_set_ids": [1, 2],
+        "tool_enabled": {"knowledge.search": True},
+        "prompt_template_ref": None,
+    }, headers={"Authorization": "Bearer t"})
+    assert resp.status_code == 200, resp.text
+    cfg = resp.json()["data"]
+    assert cfg["status"] == "DRAFT" and cfg["knowledge_set_ids"] == [1, 2]
+    cid = cfg["config_id"]
+
+    # 未发布 → 活动快照为空
+    resp = client.get("/api/v1/assistant/active", headers={"Authorization": "Bearer t"})
+    assert resp.status_code == 200 and resp.json()["data"] is None
+
+    # 发布：release_record(ASSISTANT) 快照 + 指针切换 + 激活历史
+    resp = client.post("/api/v1/assistant/publish", json={"config_id": cid},
+                       headers={"Authorization": "Bearer t"})
+    assert resp.status_code == 200, resp.text
+    pub = resp.json()["data"]
+    assert pub["status"] == "PUBLISHED" and pub["release"]["status"] == "PUBLISHED"
+
+    resp = client.get("/api/v1/assistant/active", headers={"Authorization": "Bearer t"})
+    active = resp.json()["data"]
+    assert active["name"] == "TESTASST-cfg-1"
+    assert active["capability_routes"] == {"QA": "ROUTE_QA", "RCA": "ROUTE_RCA"}
+    assert active["knowledge_set_ids"] == [1, 2]
+    assert active["release_record_id"] == pub["release"]["public_id"]
+
+    # 再保存再发布 → 旧 release SUPERSEDED，指针指向新版本
+    resp = client.put("/api/v1/assistant/config", json={
+        "name": "TESTASST-cfg-1", "capability_routes": {"QA": "ROUTE_QA_V2"},
+        "knowledge_set_ids": [1], "tool_enabled": {}, "config_id": cid,
+    }, headers={"Authorization": "Bearer t"})
+    assert resp.status_code == 200
+    resp = client.post("/api/v1/assistant/publish", json={"config_id": cid},
+                       headers={"Authorization": "Bearer t"})
+    assert resp.status_code == 200
+
+    @transactional()
+    def _releases():
+        from backend.shared.persistence.base import current_session
+
+        rows = current_session().execute(text(
+            "SELECT version, status FROM release_record WHERE object_type = 'ASSISTANT'"
+            " AND snapshot_json::text LIKE '%TESTASST-cfg-1%' ORDER BY version")).all()
+        return [tuple(r) for r in rows]
+
+    releases = _releases()
+    assert releases == [(1, "SUPERSEDED"), (2, "PUBLISHED")]
+    resp = client.get("/api/v1/assistant/active", headers={"Authorization": "Bearer t"})
+    assert resp.json()["data"]["capability_routes"] == {"QA": "ROUTE_QA_V2"}
+
+    ReleaseService().rollback("ASSISTANT", str(cid), pub["release"]["release_id"],
+                              operator=common.CREATOR)
+    resp = client.get("/api/v1/assistant/active", headers={"Authorization": "Bearer t"})
+    assert resp.json()["data"] == active
+
+    # 无 assistant:manage → AUTH-1403（403）
+    from backend.shared.security import deps as deps_mod
+    from backend.shared.security.deps import AuthContext
+
+    deps_mod.resolve_from_claims = lambda claims, use_cache=True: AuthContext(  # type: ignore[assignment]
+        user_id=990001, username="TESTASST-op", permission_codes=frozenset({"agent:chat"}))
+    resp = client.put("/api/v1/assistant/config", json={"name": "x"},
+                      headers={"Authorization": "Bearer t"})
+    assert resp.status_code == 403
+    assert resp.json()["code"] == "AUTH-1403"
+
+
+# ---- 检索真实绑定：QA 对话引用命中（真检索 + 假模型） -------------------------------
+
+class _Harness:
+    pass
+
+
+@pytest.fixture()
+def harness(sessionmaker_, kingbase_engine):
+    import redis as redis_lib
+
+    from backend.agent.memory.manager import MemoryManager
+    from backend.agent.runtime.runtime import AgentRuntime
+    from backend.agent.sse.bus import SseBus
+    from backend.agent.tools.executor import ToolExecutor, bind_default_tools, declare_default_tools
+    from backend.agent.tools.registry import ToolRegistry
+    from backend.shared import contracts
+
+    redis = redis_lib.Redis.from_url(common.REDIS_URL, decode_responses=True)
+    common.clean_redis(redis)
+
+    env = _Harness()
+    env.sm = sessionmaker_
+    env.engine = kingbase_engine
+    env.redis = redis
+    env.model = common.FakeModel()
+    common.bind_real(env)
+    contracts.bind_contract_impl("model", env.model)
+    contracts.bind_contract_impl("incident", common.FakeIncident())
+    contracts.bind_contract_impl("metric", common.FakeMetric())
+    contracts.bind_contract_impl("conversation", common.DbConversation(sessionmaker_))
+
+    registry = ToolRegistry()
+    declare_default_tools(registry)
+    bind_default_tools(registry)
+    executor = ToolExecutor(registry, sessionmaker_)
+    memory = MemoryManager(sessionmaker_, redis)
+    env.runtime = AgentRuntime(sessionmaker_, SseBus(redis_client=redis, ttl_s=600),
+                               executor, memory, redis)
+
+    env.api = common.build_app()
+
+    def make_session(user_id: int) -> str:
+        return common.make_session(sessionmaker_, user_id)
+
+    def send(session_pub: str, token: str, body: dict):
+        return env.api.post(
+            f"/api/v1/conversations/{session_pub}/messages", json=body,
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+    env.make_session, env.send, env.wait_terminal = (
+        make_session, send,
+        lambda run_id: common.wait_terminal(sessionmaker_, run_id))
+    env.pull_events = lambda sess, tok: common.pull_events(env.api, sess, tok)
+    yield env
+    common.clean_redis(redis)
+    from backend.shared.security import perm_cache
+
+    perm_cache.clear()
+
+
+def _setup_doc(env, collection, ks_name: str, *, content: str = common.MD_DOC) -> int:
+    with env.sm() as s, s.begin():
+        ks_id = common.new_ks(s, ks_name)
+    common.upload_and_publish(ks_id, collection, content=content)
+    return int(ks_id)
+
+
+def _publish_config(env, ks_ids: list[int], routes: dict | None = None) -> dict:
+    """经 Service 保存草稿 + 发布（操作者 pytest-m2ac 便于清理）。"""
+    from backend.core.modules.assistant.service import AssistantService
+    from backend.shared.persistence.base import current_session, transactional
+
+    svc = AssistantService()
+
+    @transactional()
+    def _run() -> dict:
+        cfg = svc.save_draft(
+            name=f"TESTASST-cfg-{uuid.uuid4().hex[:8]}",
+            capability_routes=routes or {}, knowledge_set_ids=ks_ids,
+            tool_enabled={}, operator=common.CREATOR)
+        return svc.publish(int(cfg["config_id"]), operator=common.CREATOR)
+
+    _ = current_session
+    return _run()
+
+
+def test_retrieval_binding_qa_citation_hit(harness, collection) -> None:
+    """上传→管道 PUBLISHED→QA 对话引用命中；embedding 未配置向量通道 degraded 标注。"""
+    from backend.core.modules.assistant.service import (
+        RetrievalPort,
+        assistant_config_contract_impl,
+    )
+    from backend.shared import contracts
+
+    ks_id = _setup_doc(harness, collection, "TESTASST-set-bind")
+    uid, jti = common.make_user(harness.engine, "TESTASST-u1", common.CHAT_PERMS)
+    common.grant_ks(uid, ks_id)
+    cfg = _publish_config(harness, [ks_id])
+    contracts.bind_assistant_config(assistant_config_contract_impl)
+
+    # ① 直连检索真实现：命中 + degraded 标注 + 数据范围回显
+    token = common.mint_token(uid, jti)
+    port = RetrievalPort()
+    out = port.search({"query": "ODB-2001 连接池耗尽", "top_k": 5,
+                       "knowledge_set_ids": [ks_id]}, token)
+    assert out["total"] >= 1, out
+    assert out["citations"] and out["citations"][0]["doc_name"] == "manual"
+    assert "vector:embed_unavailable" in out["degraded"], "embedding 未配置应降级标注"
+    assert out["knowledge_set_scope"] == [ks_id]
+
+    # ② QA 能力对话：run SUCCEEDED，citations.ready 携带引用；模型收到 route_key=None
+    sess = harness.make_session(uid)
+    resp = harness.send(sess, token, {
+        "message": "ODB-2001 连接池耗尽怎么处理",
+        "client_message_id": f"cm-{uuid.uuid4().hex[:12]}", "capability": "QA",
+    })
+    assert resp.status_code == 202, resp.text
+    run_id = resp.json()["run_id"]
+    assert harness.wait_terminal(run_id) == "SUCCEEDED"
+    evs = harness.pull_events(sess, token)
+    names = [e["event"] for e in evs]
+    assert "citations.ready" in names
+    cited = [e for e in evs if e["event"] == "citations.ready"][0]
+    assert cited["data"]["citations"][0]["doc_name"] == "manual"
+    started = [e for e in evs if e["event"] == "run.started"][0]
+    assert started["data"]["release_record_id"] == cfg["release"]["public_id"]
+    assert harness.model.calls == 1
+    detail = harness.api.get(f"/api/v1/runs/{run_id}", headers={"Authorization": f"Bearer {token}"})
+    assert detail.status_code == 200
+    assert detail.json()["data"]["citations"][0]["doc_name"] == "manual"
+
+
+def test_data_scope_grant_filter(harness, collection, _cleanup) -> None:
+    """AC-02 数据维度：assistant 配置知识集 ∩ 用户授权 → 未授权集检索 0 命中。"""
+    from backend.core.modules.assistant.service import RetrievalPort
+    from backend.shared import contracts
+
+    ks1 = _setup_doc(harness, collection, "TESTASST-set-scope1")
+    ks2 = _setup_doc(harness, _new_collection(_cleanup), "TESTASST-set-scope2",
+                     content=common.MD_DOC.replace("ODB-2001", "QUX-9000"))
+    uid, jti = common.make_user(harness.engine, "TESTASST-u2", common.CHAT_PERMS)
+    common.grant_ks(uid, ks1)   # 仅授予 ks1
+    _publish_config(harness, [ks1, ks2])
+    contracts.bind_assistant_config(lambda: {
+        "capability_routes": {}, "knowledge_set_ids": [ks1, ks2],
+        "tool_enabled": {}, "prompt_template_ref": None})
+
+    port = RetrievalPort()
+    token = common.mint_token(uid, jti)
+    # ks2 独有内容：未授权 → 0 命中
+    scope = {"top_k": 5, "knowledge_set_ids": [ks1, ks2]}
+    out = port.search({**scope, "query": "QUX-9000"}, token)
+    assert out["total"] == 0 and out["knowledge_set_scope"] == [ks1]
+    # ks1 内容仍可命中
+    out2 = port.search({**scope, "query": "ODB-2001 连接池耗尽"}, token)
+    assert out2["total"] >= 1 and out2["knowledge_set_scope"] == [ks1]
+
+    # 追加 ks2 授权（perm_version 传播）→ 命中
+    common.grant_ks(uid, ks2)
+    out3 = port.search({**scope, "query": "QUX-9000"}, token)
+    assert out3["total"] >= 1
+
+    # 通配授权（resource_id NULL）→ 配置范围内全放行
+    uid3, jti3 = common.make_user(harness.engine, "TESTASST-u3", common.CHAT_PERMS)
+    common.grant_ks(uid3, None)
+    out4 = RetrievalPort().search({**scope, "query": "QUX-9000"},
+                                  common.mint_token(uid3, jti3))
+    assert out4["knowledge_set_scope"] == sorted([ks1, ks2])
+    assert out4["total"] >= 1

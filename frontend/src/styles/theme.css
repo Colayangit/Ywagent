@@ -1,0 +1,215 @@
+/* ============================================================
+   智能运维助手 · 主题 token（照抄设计定稿-方向B §2）+ 基础样式
+   ============================================================ */
+:root {
+  /* 中性面 */
+  --bg: #101216;
+  --panel: #171a20;
+  --panel-2: #1d212a;
+  --line: #2a2f3a;
+  --line-hi: #3a4150;
+
+  /* 文字 */
+  --txt: #e6e9f0;
+  --txt-strong: #d6dae4;
+  --txt-2: #9aa2b1;
+  --txt-3: #8a92a2;
+
+  /* 品牌强调色（唯一） */
+  --acc: #6c8cff;
+  --acc-12: rgba(108, 140, 255, 0.12);
+
+  /* 语义色（仅业务状态） */
+  --sev: #f2777a;
+  --sev-bg: rgba(242, 119, 122, 0.12);
+  --warn: #e2a336;
+  --warn-bg: rgba(226, 163, 54, 0.12);
+  --ok: #4cc38a;
+  --ok-bg: rgba(76, 195, 138, 0.12);
+  --na: #8b93a5;
+  --na-bg: rgba(139, 147, 165, 0.12);
+
+  --focus: #6c8cff;
+
+  --font-ui: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', system-ui, sans-serif;
+  --font-mono: 'Cascadia Code', Consolas, ui-monospace, monospace;
+}
+
+/* ---------- 基础 reset ---------- */
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+html,
+body {
+  height: 100%;
+}
+body {
+  background: var(--bg);
+  color: var(--txt);
+  font: 13px/1.65 var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+}
+#app {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+svg {
+  flex: none;
+}
+button {
+  font-family: inherit;
+}
+input,
+textarea {
+  font-family: inherit;
+}
+.mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+/* ---------- 深色细滚动条 ---------- */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-hi) transparent;
+}
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--line);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--line-hi);
+}
+
+/* ---------- 通用交互态 ---------- */
+.focusable:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.btn {
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--txt-2);
+  font-size: 12.5px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: background 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+.btn:hover {
+  background: var(--panel-2);
+  border-color: var(--line-hi);
+  color: var(--txt);
+}
+.btn:active {
+  transform: translateY(1px);
+}
+.btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.btn.pri {
+  background: var(--acc);
+  border-color: var(--acc);
+  color: #0e1117;
+  font-weight: 600;
+}
+.btn.pri:hover {
+  filter: brightness(1.08);
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--txt-2);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 150ms ease, color 150ms ease;
+}
+.chip:hover {
+  background: var(--panel-2);
+  color: var(--txt);
+}
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 4px;
+  padding: 1px 8px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.pill.sev {
+  background: var(--sev-bg);
+  color: var(--sev);
+}
+.pill.warn {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+.pill.ok {
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+.pill.na {
+  background: var(--na-bg);
+  color: var(--na);
+}
+.dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+.dot.sev {
+  background: var(--sev);
+}
+.dot.warn {
+  background: var(--warn);
+}
+.dot.ok {
+  background: var(--ok);
+}
+.dot.na {
+  background: var(--na);
+}
+.fade-in {
+  animation: fade-in 0.2s ease both;
+}
+@keyframes fade-in {
+  from {
+    transform: translateY(4px);
+  }
+  to {
+    transform: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

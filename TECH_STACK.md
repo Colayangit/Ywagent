@@ -1,0 +1,57 @@
+# TECH_STACK.md · 技术栈与版本冻结（方案 §2.2、附录 F，M0-ENV 维护）
+
+> 版本冻结由 M0-ENV-01/04 负责登记；改本文件需架构负责人审批（AGENTS.md 原则 2）。
+> 所有生产依赖必须提供离线 whl（M0-ENV-03/04 制品库）。
+
+## 1. 基础设施版本
+
+| 组件 | 选型 | 版本冻结状态 | 登记人 |
+|---|---|---|---|
+| 主库 | 金仓 KingbaseES（PG 内核兼容；达梦为备选适配路线，附录 F） | **已冻结（2026-12-02，负责人 A）**：V8R6C9B0014（虚机 127.0.0.1:54321 开发实例实测，附录 A.1 冒烟全过） | A |
+| 缓存/队列 | Redis ≥ 5 | 待 ENV-02 定镜像 tag | A |
+| 图库 | Neo4j（社区版，standalone） | 待 ENV-02 定镜像 tag | A |
+| 对象存储 | MinIO | 待 ENV-02 定镜像 tag | A |
+| 向量库 | Milvus standalone（生产）/ Milvus Lite（本地开发，同一 SDK）；生产禁混搭 | **已冻结（2026-12-02）**：v2.4.15（x86_64 冒烟 PASS：建集合/插入/检索；ARM 麒麟兼容验证待 ENV-03 ARM 实机） | A |
+| 向量嵌入 | BGE-M3（embedding）+ BGE reranker；中文样本与显存验证后固定版本（方案 §2.2） | 待 M0-MG 冻结 | C |
+
+## 2. 运行时与框架（backend/，白名单）
+
+| 项 | 选型 | 约束 |
+|---|---|---|
+| Python | 3.11+（开发机 3.13 可跑骨架；生产以交付基线为准） | 单体单进程组：uvicorn --factory、celery worker、celery beat |
+| Web | fastapi + uvicorn + pydantic v2 | Router 禁业务逻辑（AGENTS.md 原则 6） |
+| 持久层 | sqlalchemy 2.0 + alembic（全项目唯一迁移目录 `backend/core/migrations/`） | 06 §1 两库通用规则 |
+| 异步 | celery 5 + Redis broker | 队列/路由/登记表见 queues.py、schedules.py |
+| 智能体编排 | LangGraph（**M2 冻结**：agent runtime 实装前安装 langgraph+langgraph-checkpoint 并登记版本与离线 whl；当前 M0 骨架未引入） | 只用状态图编排一层；InMemorySaver，不用 Interrupt（02 §1.5） |
+| HTTP 客户端 | httpx（同步门面给 core/worker，async 给 agent；出站经 EgressGuard） | 禁止 follow_redirects |
+| 序列化/配置 | orjson、PyYAML、pydantic-settings | — |
+| Schema 校验 | jsonschema（诊断规则双 Schema 校验，contracts/schemas/diagnostic-rule*.json；M1-RU 负责人 C 登记 2026-12-02） | 仅 Draft 2020-12 校验器 |
+| 密码哈希 | argon2-cffi（Argon2id；参数 M0 冻结：m=64MB, t=3, p=1，03 §12） | M0-ID 负责人 A 登记（2026-12-02） |
+| 访问令牌 | PyJWT（HS256，OPS_JWT_SECRET，03 §12） | M0-ID 负责人 A 登记（2026-12-02） |
+| 凭据加密 | cryptography AES-256-GCM（已在依赖树，显式声明；主密钥 OPS_MASTER_KEY 不与业务库同存） | M0-ID 负责人 A 登记（2026-12-02） |
+| 图库驱动 | neo4j Python driver（bolt；OPS_NEO4J_URI/OPS_NEO4J_PASSWORD；GraphAdapter 唯一通道，02 §8） | M1-AS 负责人 C 登记（2026-12-02，实测 v6.4.1） |
+
+dev 依赖：pytest、ruff、mypy（`pip install -e .[dev]`）。
+
+## 3. 探针制品（probe/，独立于 backend 白名单）
+
+- Python 3.11；依赖**仅** psutil、httpx、PyYAML（03 §10.2）。
+- PyInstaller `--onefile`；x86_64 与 aarch64（麒麟）分别在对应架构上构建；
+  制品带 sha256 清单（`probe/packaging/build.sh`）；systemd 托管（非 root）。
+
+## 4. 前端（frontend/）
+
+Vue 3 + TypeScript + Vite + Element Plus + Pinia + Vue Router + ECharts；
+包管理 pnpm；开发机编译，现场部署静态文件（方案 §2.2）。
+
+## 5. 达梦备选路线影响面（不实现，登记于 M0-DB-07）
+
+见方案附录 F 表：驱动 dmPython + sqlalchemy-dm；指标采集 V$ 视图；
+方言适配器 `dialects/dameng`；全文索引需另验证；切换成本约 3~5 人日重验。
+
+## 6. 冻结登记记录
+
+| 日期 | 项 | 版本 | 结论 |
+|---|---|---|---|
+| A / 2026-12-02 | 金仓 KingbaseES V8R6C9B0014（驱动：psycopg2 走 PG 兼容协议 + 自研 kingbase SQLAlchemy 方言） | — | — |
+| A / 2026-12-02 | Milvus v2.4.15（pymilvus 冒烟 PASS）/ LangGraph 待 M2 实装冻结 | SQLAlchemy 2.1.9 / Alembic 1.20.1 | — |

@@ -1,0 +1,24 @@
+[project]
+name = "ywprobe"
+version = "0.1.0"
+description = "YW Agent Python probe: collect, local threshold, report, offline buffer"
+requires-python = ">=3.11"
+# 依赖白名单（03 §10.2）：只允许 psutil、httpx、PyYAML；离线 whl 随制品交付
+dependencies = [
+    "psutil>=5.9",
+    "httpx>=0.27",
+    "PyYAML>=6.0",
+]
+
+[project.scripts]
+ywprobe = "ywprobe.__main__:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["ywprobe"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

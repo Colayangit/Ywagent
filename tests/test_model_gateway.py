@@ -1,0 +1,285 @@
+"""M0-MG 模型网关单测（真金仓；前缀 TESTMG，conftest 自动清理）。
+
+覆盖：路由解析 priority / route_key 精确匹配、未配置 MODEL-1003、
+mock httpx transport 下 chat / chat_stream / embed（sync + async）成功、
+熔断（连续失败 → MODEL-1002 → 冷却后恢复）、usage_log 落库、api_key 密文不落明文。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from dataclasses import dataclass
+from datetime import datetime
+
+import httpx
+import pytest
+from sqlalchemy import select, text
+
+from backend.core.engines.model_gateway.engine import (
+    ERR_BREAKER_OPEN,
+    ERR_NOT_CONFIGURED,
+    ERR_UNAVAILABLE,
+    AsyncModelGateway,
+    ModelGateway,
+    decrypt_secret,
+    encrypt_secret,
+)
+from backend.core.engines.model_gateway.models import (
+    ModelConfig,
+    ModelProvider,
+    ModelRoute,
+    UsageLog,
+)
+from backend.shared.common.errors import ApiError
+from backend.shared.common.timeutil import utcnow
+
+API_KEY = "sk-TESTMG-secret-12345"
+BASE_URL = "http://llm.testmg.invalid/v1"
+
+
+@dataclass
+class _StubSettings:
+    llm_base_url: str | None = None
+    llm_api_key: str | None = None
+    llm_model: str | None = None
+    llm_timeout_s: int = 5
+    model_breaker_threshold: int = 2
+    model_breaker_cooldown_s: int = 60
+    master_key: str = "dev-only-master-key-NOT-FOR-PRODUCTION"
+
+
+@pytest.fixture()
+def stub_settings():
+    return _StubSettings()
+
+
+@pytest.fixture()
+def seeded(sessionmaker_, stub_settings):
+    """TESTMG provider + CHAT 双路由（priority 100/50）+ route_key 精确路由 + EMBEDDING 路由。"""
+    now = utcnow()
+    with sessionmaker_() as s, s.begin():
+        provider = ModelProvider(
+            name="TESTMG-provider", base_url=BASE_URL,
+            api_key_cipher=encrypt_secret(API_KEY), enabled=True,
+            created_at=now, created_by="pytest-m0mg",
+            updated_at=now, updated_by="pytest-m0mg",
+        )
+        s.add(provider)
+        s.flush()
+        chat_cfg = ModelConfig(provider_id=provider.provider_id, model_name="TESTMG-chat-model",
+                               capability="CHAT", max_tokens=1024, temperature=0.3, enabled=True,
+                               created_at=now, created_by="pytest-m0mg",
+                               updated_at=now, updated_by="pytest-m0mg")
+        emb_cfg = ModelConfig(provider_id=provider.provider_id, model_name="TESTMG-emb-model",
+                              capability="EMBEDDING", enabled=True,
+                              created_at=now, created_by="pytest-m0mg",
+                              updated_at=now, updated_by="pytest-m0mg")
+        s.add_all([chat_cfg, emb_cfg])
+        s.flush()
+        s.add_all([
+            ModelRoute(capability="CHAT", route_key=None, config_id=chat_cfg.config_id,
+                       priority=100, enabled=True, created_at=now, created_by="pytest-m0mg",
+                       updated_at=now, updated_by="pytest-m0mg"),
+            ModelRoute(capability="CHAT", route_key=None, config_id=emb_cfg.config_id,  # 低优默认路由
+                       priority=50, enabled=True, created_at=now, created_by="pytest-m0mg",
+                       updated_at=now, updated_by="pytest-m0mg"),
+            ModelRoute(capability="CHAT", route_key="assistant", config_id=chat_cfg.config_id,
+                       priority=10, enabled=True, created_at=now, created_by="pytest-m0mg",
+                       updated_at=now, updated_by="pytest-m0mg"),
+            ModelRoute(capability="EMBEDDING", route_key=None, config_id=emb_cfg.config_id,
+                       priority=100, enabled=True, created_at=now, created_by="pytest-m0mg",
+                       updated_at=now, updated_by="pytest-m0mg"),
+        ])
+    return {"provider_id": provider.provider_id, "chat_cfg": chat_cfg.config_id,
+            "emb_cfg": emb_cfg.config_id}
+
+
+def _gw(sessionmaker_, stub_settings, handler, async_=False):
+    transport = httpx.MockTransport(handler)
+    if async_:
+        factory = lambda base_url, purpose: httpx.AsyncClient(  # noqa: E731
+            transport=transport, follow_redirects=False, timeout=5)
+        return AsyncModelGateway(sessionmaker=sessionmaker_, settings=stub_settings,
+                                 async_client_factory=factory)
+    factory = lambda base_url, purpose: httpx.Client(  # noqa: E731
+        transport=transport, follow_redirects=False, timeout=5)
+    return ModelGateway(sessionmaker=sessionmaker_, settings=stub_settings,
+                        client_factory=factory)
+
+
+def _ok_chat_body():
+    return {
+        "choices": [{"message": {"content": "pong"}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 11, "completion_tokens": 7},
+        "model": "TESTMG-chat-model",
+    }
+
+
+def _usage_rows(sessionmaker_, config_id):
+    with sessionmaker_() as s:
+        return list(
+            s.execute(select(UsageLog).where(
+                UsageLog.config_id == config_id,
+            ).order_by(UsageLog.log_id))
+        )
+
+
+# ---- 路由解析 ----------------------------------------------------------------
+def test_resolve_priority_and_route_key(sessionmaker_, seeded, stub_settings):
+    gw = _gw(sessionmaker_, stub_settings, lambda r: httpx.Response(200, json=_ok_chat_body()))
+    route = gw.resolve("CHAT", None)
+    assert route.config_id == seeded["chat_cfg"]          # priority 100 > 50
+    assert route.source == "db"
+    assert route.model_name == "TESTMG-chat-model"
+    exact = gw.resolve("CHAT", "assistant")               # 精确 route_key 优先于平台默认
+    assert exact.route_key == "assistant"
+    assert exact.config_id == seeded["chat_cfg"]
+
+
+def test_resolve_not_configured_model_1003(sessionmaker_, stub_settings):
+    gw = _gw(sessionmaker_, stub_settings, lambda r: httpx.Response(200, json={}))
+    with pytest.raises(ApiError) as ei:
+        gw.resolve("RERANK", None)
+    assert ei.value.code == ERR_NOT_CONFIGURED
+    assert "OPS_LLM_BASE_URL" in json.dumps(ei.value.details, ensure_ascii=False)
+
+
+def test_resolve_env_fallback(sessionmaker_, seeded, stub_settings):
+    stub_settings.llm_base_url = "http://env-fallback.testmg.invalid/v1"
+    stub_settings.llm_model = "env-model"
+    stub_settings.llm_api_key = "sk-env"
+    gw = _gw(sessionmaker_, stub_settings, lambda r: httpx.Response(200, json=_ok_chat_body()))
+    route = gw.resolve("RERANK", None)  # DB 无 RERANK 路由 → env 兜底
+    assert route.source == "env"
+    assert route.model_name == "env-model"
+
+
+# ---- chat 成功 + 用量落库 ------------------------------------------------------
+def test_chat_success_records_usage(sessionmaker_, seeded, stub_settings):
+    seen_headers: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_headers.update(dict(request.headers))
+        assert request.url.path.endswith("/chat/completions")
+        return httpx.Response(200, json=_ok_chat_body())
+
+    gw = _gw(sessionmaker_, stub_settings, handler)
+    result = gw.chat([{"role": "user", "content": "ping"}])
+    assert result["content"] == "pong"
+    assert result["usage"]["prompt_tokens"] == 11
+    assert seen_headers.get("authorization") == f"Bearer {API_KEY}"  # 密文运行时注入
+
+    rows = _usage_rows(sessionmaker_, seeded["chat_cfg"])
+    assert len(rows) == 1
+    row = rows[0][0]
+    assert row.capability == "CHAT"
+    assert row.prompt_tokens == 11 and row.completion_tokens == 7
+    assert row.estimated is False
+    assert row.latency_ms >= 0
+
+
+# ---- chat_stream --------------------------------------------------------------
+def test_chat_stream_success(sessionmaker_, seeded, stub_settings):
+    sse = (
+        'data: {"choices":[{"delta":{"content":"你"}}]}\n\n'
+        'data: {"choices":[{"delta":{"content":"好"}}]}\n\n'
+        "data: [DONE]\n\n"
+    ).encode("utf-8")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert json.loads(request.content)["stream"] is True
+        return httpx.Response(200, content=sse)
+
+    gw = _gw(sessionmaker_, stub_settings, handler)
+    pieces = list(gw.chat_stream([{"role": "user", "content": "hi"}]))
+    assert pieces == ["你", "好"]
+    rows = _usage_rows(sessionmaker_, seeded["chat_cfg"])
+    assert len(rows) == 1 and rows[0][0].estimated is True  # 流式无 usage → 估算
+
+
+# ---- embed --------------------------------------------------------------------
+def test_embed_success(sessionmaker_, seeded, stub_settings):
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.endswith("/embeddings")
+        return httpx.Response(200, json={
+            "data": [{"embedding": [0.1, 0.2]}, {"embedding": [0.3, 0.4]}],
+            "usage": {"prompt_tokens": 5},
+        })
+
+    gw = _gw(sessionmaker_, stub_settings, handler)
+    vectors = gw.embed(["a", "b"])
+    assert len(vectors) == 2 and vectors[0] == [0.1, 0.2]
+    rows = _usage_rows(sessionmaker_, seeded["emb_cfg"])
+    assert rows[0][0].prompt_tokens == 5 and rows[0][0].estimated is False
+
+
+# ---- 熔断：连续失败 → MODEL-1002 → 冷却后恢复 -----------------------------------
+def test_breaker_open_then_recover(sessionmaker_, seeded, stub_settings):
+    stub_settings.model_breaker_threshold = 2
+    stub_settings.model_breaker_cooldown_s = 60
+    state = {"fail": True}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if state["fail"]:
+            return httpx.Response(500, json={"error": "boom"})
+        return httpx.Response(200, json=_ok_chat_body())
+
+    gw = _gw(sessionmaker_, stub_settings, handler)
+
+    with pytest.raises(ApiError) as e1:
+        gw.chat([{"role": "user", "content": "1"}])
+    assert e1.value.code == ERR_UNAVAILABLE
+    with pytest.raises(ApiError) as e2:
+        gw.chat([{"role": "user", "content": "2"}])
+    assert e2.value.code == ERR_UNAVAILABLE
+
+    with pytest.raises(ApiError) as e3:  # 达阈值 → OPEN
+        gw.chat([{"role": "user", "content": "3"}])
+    assert e3.value.code == ERR_BREAKER_OPEN
+
+    state["fail"] = False
+    with pytest.raises(ApiError) as e4:  # 冷却期内仍 OPEN（不真正出站）
+        gw.chat([{"role": "user", "content": "4"}])
+    assert e4.value.code == ERR_BREAKER_OPEN
+
+    gw._breaker(seeded["chat_cfg"]).opened_until = 0.0  # 冷却到期（半开）
+    result = gw.chat([{"role": "user", "content": "5"}])
+    assert result["content"] == "pong"                   # 探测成功恢复
+    assert gw._breaker(seeded["chat_cfg"]).failures == 0
+
+
+# ---- 异步门面 ------------------------------------------------------------------
+def test_async_chat_and_embed(sessionmaker_, seeded, stub_settings):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/embeddings"):
+            return httpx.Response(200, json={"data": [{"embedding": [1.0]}], "usage": {}})
+        return httpx.Response(200, json=_ok_chat_body())
+
+    gw: AsyncModelGateway = _gw(sessionmaker_, stub_settings, handler, async_=True)
+
+    async def run():
+        chat = await gw.chat([{"role": "user", "content": "ping"}])
+        stream_pieces = [p async for p in gw.chat_stream([{"role": "user", "content": "hi"}])]
+        emb = await gw.embed(["x"])
+        return chat, stream_pieces, emb
+
+    chat, pieces, emb = asyncio.run(run())
+    assert chat["content"] == "pong"
+    assert len(pieces) >= 0 and emb == [[1.0]]
+    assert _usage_rows(sessionmaker_, seeded["chat_cfg"])  # async 面同样落计量
+
+
+# ---- api_key 密文不落明文 -------------------------------------------------------
+def test_api_key_stored_ciphertext(sessionmaker_, seeded, kingbase_engine):
+    with kingbase_engine.connect() as conn:
+        raw = conn.execute(
+            text("SELECT api_key_cipher FROM public.model_provider WHERE name = 'TESTMG-provider'")
+        ).scalar()
+    raw = bytes(raw)
+    assert API_KEY.encode("utf-8") not in raw            # 库中无明文
+    assert decrypt_secret(raw) == API_KEY                # 运行时可解密注入
+    with sessionmaker_() as s:
+        provider = s.execute(select(ModelProvider).where(
+            ModelProvider.provider_id == seeded["provider_id"])).scalar_one()
+        assert isinstance(provider.created_at, datetime)

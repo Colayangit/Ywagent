@@ -1,0 +1,23 @@
+task_id: <域>-<序号>          # 对应开发清单编号，如 INC-003
+owner: A                      # 负责人（A/B/C/D）
+reviewer: A
+base_commit: <sha>            # 开出分支时的基线提交
+branch: feat/<task_id 小写>   # 如 feat/inc-003
+contract_version: "1.4"       # 文档集版本
+module: backend/core/modules/<模块>
+depends_on: []                # 依赖的其他任务卡编号
+allowed_paths:                # 允许修改范围（白名单外改动需审批）
+  - backend/core/modules/<模块>/
+protected_paths:              # 只读/禁改公共目录
+  - backend/shared/
+  - contracts/
+shared_path_changes:          # 触碰公共目录的申请（AGENTS.md §3 登记先行）
+  require_approval: true
+  paths: []                   # 如 backend/core/migrations/versions/
+test_commands:
+  - python -m pytest tests/ -q
+  - python scripts/check_contracts.py
+deliverables: [代码, 单测, 接口文档更新]
+acceptance: <完成标准，抄开发清单对应行>
+definition_of_done: [测试通过, 契约检查通过, 审计与权限覆盖]
+status: TODO                  # TODO/DOING/REVIEW/DONE

@@ -1,0 +1,183 @@
+"""数据源 REST 端点（M1-DS-01）——Router 只做参数校验与 Service 调用。
+
+- GET    /api/v1/datasources            分页
+- POST   /api/v1/datasources            创建（HTTP 保存前 EgressGuard 校验）
+- GET    /api/v1/datasources/{id}       详情
+- PATCH  /api/v1/datasources/{id}       更新（CAS expected_revision）
+- DELETE /api/v1/datasources/{id}       删除
+- POST   /api/v1/datasources/{id}/test_connection
+- POST   /api/v1/datasources/{id}/preview
+权限码：datasource:read / datasource:write（permissions.py 登记）。
+"""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, Field
+
+from backend.core.modules.datasource.service import DataSourceService
+from backend.shared.persistence.base import transactional
+from backend.shared.security.deps import AuthContext, require_permission
+
+router = APIRouter(prefix="/datasources", tags=["datasource"])
+
+_svc = DataSourceService()
+
+
+class DatasourceIn(BaseModel):
+    """创建/更新请求体。"""
+
+    name: str = Field(min_length=1, max_length=128)
+    type: str = Field(pattern="^(TABLE|HTTP)$")
+    params_json: dict = Field(default_factory=dict)
+    credential_ref: int | None = None
+    egress_purpose: str = Field(default="DATASOURCE", max_length=64)
+
+
+class DatasourcePatchIn(BaseModel):
+    name: str | None = Field(default=None, max_length=128)
+    params_json: dict | None = None
+    credential_ref: int | None = None
+    egress_purpose: str | None = Field(default=None, max_length=64)
+    status: str | None = Field(default=None, pattern="^(ACTIVE|DISABLED)$")
+    expected_revision: int = Field(ge=1)
+
+
+class PreviewIn(BaseModel):
+    row_path: str | None = None
+
+
+def _to_dict(ds) -> dict:
+    return {
+        "datasource_id": ds.datasource_id, "public_id": ds.public_id,
+        "name": ds.name, "type": ds.type, "params_json": ds.params_json,
+        "credential_ref": ds.credential_ref, "egress_purpose": ds.egress_purpose,
+        "status": ds.status, "last_test_at": ds.last_test_at,
+        "last_test_result": ds.last_test_result, "revision": ds.revision,
+    }
+
+
+@router.get("")
+def list_datasources(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=200),
+    user: AuthContext = Depends(require_permission("datasource:read")),
+) -> dict:
+    @transactional()
+    def _run() -> dict:
+        from backend.shared.persistence.base import current_session
+
+        return DataSourceService.list_datasources(
+            current_session(), page=page, page_size=page_size,
+        )
+
+    data = _run()
+    return {"data": [_to_dict(r) for r in data["items"]],
+            "page": data["page"], "page_size": data["page_size"], "total": data["total"]}
+
+
+@router.post("")
+def create_datasource(
+    body: DatasourceIn,
+    user: AuthContext = Depends(require_permission("datasource:write")),
+) -> dict:
+    @transactional()
+    def _run() -> dict:
+        from backend.shared.persistence.base import current_session
+
+        ds = DataSourceService.create(
+            current_session(), name=body.name, type_=body.type,
+            params=body.params_json, egress_purpose=body.egress_purpose,
+            credential_ref=body.credential_ref,
+            created_by=user.username or "api",
+        )
+        return {"datasource_id": ds.datasource_id, "public_id": ds.public_id}
+
+    return {"data": _run()}
+
+
+@router.get("/{datasource_id}")
+def get_datasource(
+    datasource_id: int,
+    user: AuthContext = Depends(require_permission("datasource:read")),
+) -> dict:
+    @transactional()
+    def _run() -> dict:
+        from backend.shared.persistence.base import current_session
+
+        return _to_dict(DataSourceService.get(current_session(), datasource_id))
+
+    return {"data": _run()}
+
+
+@router.patch("/{datasource_id}")
+def update_datasource(
+    datasource_id: int,
+    body: DatasourcePatchIn,
+    user: AuthContext = Depends(require_permission("datasource:write")),
+) -> dict:
+    @transactional()
+    def _run() -> dict:
+        from backend.shared.persistence.base import current_session
+
+        values = {k: v for k, v in body.model_dump().items()
+                  if k != "expected_revision" and v is not None}
+        ds = DataSourceService.update(
+            current_session(), datasource_id, values=values,
+            expected_revision=body.expected_revision,
+            updated_by=user.username or "api",
+        )
+        return _to_dict(ds)
+
+    return {"data": _run()}
+
+
+@router.delete("/{datasource_id}")
+def delete_datasource(
+    datasource_id: int,
+    user: AuthContext = Depends(require_permission("datasource:write")),
+) -> dict:
+    @transactional()
+    def _run() -> None:
+        from backend.shared.persistence.base import current_session
+
+        DataSourceService.delete(current_session(), datasource_id,
+                                 deleted_by=user.username or "api")
+
+    _run()
+    return {"data": {"deleted": datasource_id}}
+
+
+@router.post("/{datasource_id}/test_connection")
+def test_connection(
+    datasource_id: int,
+    user: AuthContext = Depends(require_permission("datasource:write")),
+) -> dict:
+    @transactional()
+    def _run() -> dict:
+        from backend.shared.persistence.base import current_session
+
+        return DataSourceService.test_connection(
+            current_session(), datasource_id, actor=user.username or "api",
+        )
+
+    return {"data": _run()}
+
+
+@router.post("/{datasource_id}/preview")
+def preview_datasource(
+    datasource_id: int,
+    body: PreviewIn | None = None,
+    user: AuthContext = Depends(require_permission("datasource:preview")),
+) -> dict:
+    @transactional()
+    def _run() -> dict:
+        from backend.shared.persistence.base import current_session
+
+        return DataSourceService.preview(
+            current_session(), datasource_id,
+            row_path=body.row_path if body else None,
+            actor=user.username or "api",
+        )
+
+    return {"data": _run()}

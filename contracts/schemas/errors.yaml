@@ -1,0 +1,136 @@
+# 错误码注册表（唯一来源；07 §8 为其文字版）
+# 规则：{域}-{4位}；0xxx 仅 COMMON 域使用且后三位 = HTTP；业务码从 1xxx 起；HTTP 以本表为准。
+# backend/shared/common/errors.py 启动时加载本文件；代码中出现的码必须已注册（scripts/check_contracts.py）。
+version: 1
+codes:
+  COMMON-0400: {http: 400, name: bad_request, message: 参数错误}
+  COMMON-0401: {http: 401, name: unauthenticated, message: 未认证}
+  COMMON-0403: {http: 403, name: forbidden, message: 无权限}
+  COMMON-0404: {http: 404, name: not_found, message: 资源不存在}
+  COMMON-0409: {http: 409, name: conflict, message: 资源冲突}
+  COMMON-0422: {http: 422, name: validation_failed, message: 校验失败}
+  COMMON-0429: {http: 429, name: rate_limited, message: 请求过于频繁}
+  COMMON-0500: {http: 500, name: internal_error, message: 内部错误}
+  COMMON-0501: {http: 501, name: not_implemented, message: 接口尚未实现}
+  COMMON-0503: {http: 503, name: dependency_unavailable, message: 依赖服务不可用}
+  COMMON-1409: {http: 409, name: revision_conflict, message: 数据已被修改，请刷新后重试}
+
+  AUTH-1001: {http: 401, name: bad_credentials, message: 账号或密码错误}
+  AUTH-1002: {http: 401, name: token_invalid, message: 令牌无效或已过期}
+  AUTH-1003: {http: 401, name: session_revoked, message: 会话已撤销}
+  AUTH-1004: {http: 423, name: account_locked, message: 账号已锁定}
+  AUTH-1029: {http: 429, name: login_rate_limited, message: 登录尝试过于频繁}
+  AUTH-1403: {http: 403, name: scope_denied, message: 资源范围无权限}
+
+  ALERT-1001: {http: 401, name: source_auth_failed, message: 告警来源认证失败}
+  ALERT-1002: {http: 422, name: contract_invalid, message: 告警来源契约校验失败}
+  ALERT-1004: {http: 400, name: clock_skew, message: 告警时间戳偏差超限}
+  ALERT-1029: {http: 429, name: backpressure, message: 接收背压，已留痕}
+
+  PROBE-1001: {http: 401, name: register_token_invalid, message: 注册凭证无效}
+  PROBE-1002: {http: 401, name: register_token_consumed, message: 注册凭证已使用}
+  PROBE-1003: {http: 423, name: clock_skew, message: 探针时间偏差超限，请校时后重试}
+  PROBE-1006: {http: 401, name: probe_identity_invalid, message: 探针身份凭证无效或已吊销}
+  PROBE-1004: {http: 409, name: seq_content_mismatch, message: 同序号内容不一致}
+  PROBE-1005: {http: 400, name: batch_invalid, message: 补传批次校验失败}
+
+  INC-1003: {http: 422, name: split_merge_invalid, message: 拆分或合并约束不满足}
+  INC-1004: {http: 409, name: incident_state_not_allowed, message: 当前事件状态不允许该操作，事件已合并（只读）或迁移守卫不满足}
+
+  DIAG-1001: {http: 500, name: executor_error, message: 诊断执行器内部错误}
+  DIAG-1002: {http: 409, name: job_terminated, message: 关联任务已终止}
+  # 1101~1106 只出现在 unavailable_sources_json，不作 HTTP 响应
+  DIAG-1101: {http: null, name: DATASOURCE_NOT_CONFIGURED, message: 数据源未配置}
+  DIAG-1102: {http: null, name: METRIC_PURGED, message: 指标已清理}
+  DIAG-1103: {http: null, name: ASSET_UNMAPPED, message: 资产未映射}
+  DIAG-1104: {http: null, name: TIMEOUT, message: 数据源超时}
+  DIAG-1105: {http: null, name: CONNECTION_REFUSED, message: 数据源拒绝连接}
+  DIAG-1106: {http: null, name: CIRCUIT_OPEN, message: 数据源熔断}
+
+  DG-1001: {http: 404, name: run_not_found, message: 诊断分析不存在}
+  DG-1002: {http: 404, name: incident_not_found, message: 事件不存在}
+  DG-1003: {http: 404, name: rule_version_not_found, message: 规则版本不存在}
+  DG-1004: {http: 409, name: run_not_replayable, message: 该分析无已存证据，不可历史重现}
+  DG-1005: {http: 422, name: window_invalid, message: 诊断时间窗不合法（start < end）}
+  DG-1006: {http: 409, name: diagnosis_state_conflict, message: 诊断并发提交冲突，请重试}
+
+  RULE-1001: {http: 422, name: schema_invalid, message: 规则结构校验未通过}
+  RULE-1002: {http: 422, name: semantic_invalid, message: 规则语义校验未通过}
+  RULE-1003: {http: 409, name: dag_cycle, message: 规则依赖存在循环}
+  RULE-1004: {http: 422, name: unimplemented_field, message: 含未实现字段，禁止发布}
+
+  DS-1001: {http: 502, name: connect_failed, message: 数据源连接失败}
+  DS-1002: {http: 403, name: egress_denied, message: 目标不可达或不被允许}
+  DS-1003: {http: 504, name: query_timeout, message: 查询超时}
+  DS-1004: {http: 422, name: template_param_invalid, message: 查询模板参数不合法}
+
+  MET-1005: {http: 400, name: window_exceeded, message: 查询窗口或点数超限}
+
+  MT-1001: {http: 404, name: metric_not_found, message: 指标定义不存在}
+  MT-1002: {http: 422, name: sample_batch_invalid, message: 样本批次不合法}
+  MT-1003: {http: 422, name: metric_replay_failed, message: 样本写入失败（分区补建后重放仍失败）}
+
+  TOOL-1403: {http: 403, name: tool_denied, message: 工具权限拒绝}
+  TOOL-1404: {http: 404, name: tool_not_registered, message: 工具未注册}
+  TOOL-1504: {http: 504, name: tool_timeout, message: 工具调用超时}
+  TOOL-1422: {http: 502, name: tool_result_invalid, message: 工具结果校验失败}
+
+  RETR-1001: {http: 503, name: retrieval_unavailable, message: 检索引擎不可用}
+  RETR-1002: {http: 403, name: knowledge_set_denied, message: 知识集无权限}
+
+  MODEL-1001: {http: 503, name: gateway_unavailable, message: 模型网关不可用}
+  MODEL-1002: {http: 503, name: gateway_breaker_open, message: 模型网关熔断中，请稍后重试}
+  MODEL-1003: {http: 503, name: route_not_configured, message: 模型路由未配置}
+  MODEL-1401: {http: 502, name: upstream_key_invalid, message: 上游模型密钥无效}
+  MODEL-1403: {http: 403, name: quota_scope_denied, message: 超出模型配额范围}
+  MODEL-1408: {http: 504, name: call_timeout, message: 模型调用超时}
+  MODEL-1429: {http: 429, name: quota_exceeded, message: 模型配额超限}
+  MODEL-1504: {http: 504, name: upstream_timeout, message: 上游模型超时}
+  MODEL-1503: {http: 503, name: circuit_open, message: 模型服务熔断}
+
+  AGENT-1002: {http: 409, name: conversation_busy, message: 会话正在处理上一条消息}
+  AGENT-1010: {http: 429, name: queue_full, message: 排队已满}
+  AGENT-1401: {http: 404, name: run_not_found, message: 运行不存在}
+  AGENT-1410: {http: 410, name: candidate_expired, message: 候选已过期，请重新查询}
+  AGENT-1420: {http: 410, name: run_interrupted, message: 运行已中断（缓冲已过期）}
+
+  JOB-1409: {http: 409, name: unknown_needs_reconcile, message: 任务结果未知，需先人工对账}
+  JOB-1410: {http: 409, name: side_effect_started, message: 已开始外部写入，不响应取消}
+  JOB-1411: {http: 409, name: state_not_allowed, message: 当前状态不允许该操作}
+
+  WO-1001: {http: 404, name: work_order_not_found, message: 工单不存在}
+  WO-1002: {http: 404, name: ticket_target_not_found, message: 工单目标不存在或未启用}
+  WO-1004: {http: 409, name: work_order_state_not_allowed, message: 当前工单状态不允许该操作（迁移表外或守卫不满足）}
+  WO-1005: {http: 422, name: work_order_intent_invalid, message: 处置意图不合法或缺少执行上下文}
+  WO-1001: {http: 404, name: work_order_not_found, message: 工单不存在}
+  WO-1002: {http: 404, name: ticket_target_not_found, message: 工单目标不存在或未启用}
+  WO-1004: {http: 409, name: work_order_state_not_allowed, message: 当前工单状态不允许该操作（迁移表外或守卫不满足）}
+  WO-1005: {http: 422, name: work_order_intent_invalid, message: 处置意图不合法或缺少执行上下文}
+  OUTBOX-1409: {http: 409, name: not_reconcilable, message: 非待核对状态不能对账}
+
+  TASK-1001: {http: 409, name: token_mismatch, message: 执行令牌无效或任务已易主}
+  TASK-1002: {http: 409, name: lease_expired, message: 租约已过期}
+  TASK-1409: {http: 409, name: invalid_transition, message: 非法状态迁移}
+  TASK-1410: {http: 409, name: transition_guard_failed, message: 迁移守卫不满足}
+
+  TICK-1001: {http: 502, name: external_failed, message: 外部工单端点失败}
+  TICK-1020: {http: 409, name: pending_reconcile, message: 存在未解决的对账，禁止关单}
+
+  KB-1001: {http: 422, name: parse_failed, message: 文档解析失败}
+  KB-1002: {http: 409, name: active_version_conflict, message: 活动版本冲突}
+  KB-1003: {http: 503, name: index_unavailable, message: 索引服务不可用}
+
+  KN-1001: {http: 409, name: embedding_not_configured, message: Embedding 模型未配置，文档停在索引前置等待配置（配置后重试）}
+  KN-1002: {http: 404, name: document_not_found, message: 知识文档或版本不存在}
+  KN-1003: {http: 409, name: document_state_not_allowed, message: 当前文档状态不允许该操作}
+  KN-1004: {http: 503, name: vector_store_unavailable, message: 向量库不可用，向量通道已降级跳过}
+
+  TOP-1001: {http: 409, name: pointer_switch_failed, message: 指针切换失败，旧版本仍可用}
+  TOP-1002: {http: 502, name: neo4j_unreachable, message: 图数据库不可达}
+  TOP-1003: {http: 504, name: query_truncated, message: 查询超限已截断}
+  TOP-1004: {http: 409, name: build_state_not_allowed, message: 图谱构建状态不允许该迁移（04 §7 状态机迁移表外）}
+
+  REL-1001: {http: 422, name: reference_invalid, message: 发布引用校验失败}
+  REL-1002: {http: 409, name: state_not_allowed, message: 当前状态不允许激活或废弃}
+
+  SEC-1001: {http: 403, name: revoked, message: 权限已撤销，运行已停止}

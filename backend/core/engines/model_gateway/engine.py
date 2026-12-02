@@ -1,0 +1,639 @@
+"""模型网关（MG-01/02/03，M0；详设 02 §7）：Chat/Embedding/Rerank 三适配、路由、熔断、用量。
+
+- 路由：resolve(capability, route_key) —— DB model_route 优先精确 route_key 匹配，
+  再回退 route_key IS NULL 的平台默认路由，同组内 priority 大者优先；
+  DB 无路由时回退环境变量 OPS_LLM_BASE_URL / OPS_LLM_API_KEY / OPS_LLM_MODEL
+  （模型服务地址两种配置方式均可配，不硬编码）。
+- 出站：同步门面 httpx.Client 经 EgressGuard.client(purpose="model")；
+  异步门面 httpx.AsyncClient 经 EgressGuard.async_client（同一 check_url 复检）。
+- 熔断：per config_id 连续失败 N 次（settings.model_breaker_threshold，默认 5）
+  → OPEN 冷却 settings.model_breaker_cooldown_s（默认 60s），冷却后半开放行一次探测；
+  OPEN 期间直接抛 MODEL-1002。
+- 用量：每次调用（成功/失败）写 public.usage_log 独立短事务（计量不随业务回滚丢失）；
+  tokens 从响应 usage 取，缺失按字符长度估算并标 estimated=true；latency 实测。
+- 凭据：provider 优先引用 credential 密文（cipher_text），否则 provider.api_key_cipher
+  AES-256-GCM 密文列；运行时解密注入，日志/usage 不落明文。
+  （engines 层禁止 import core.modules —— 分层契约，故本文件自带同构 AES-GCM 帮助函数，
+  算法与 identity.service.encrypt_secret/decrypt_secret 一致：nonce12 + AESGCM。）
+
+OpenAI 兼容端点：/chat/completions、/embeddings；rerank 无 OpenAI 兼容标准，
+按业界常见 POST {base_url}/rerank（Cohere/Jina 风格：{model, query, documents, top_n}
+→ results[{index, relevance_score}]）实现。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+import uuid
+from dataclasses import dataclass
+from typing import Any, AsyncIterator, Callable, Iterator
+
+from backend.settings import get_settings
+from backend.shared.common.errors import ApiError
+from backend.shared.common.logging import request_id_var
+
+# ---- 错误码（contracts/schemas/errors.yaml 已登记） --------------------------
+ERR_UNAVAILABLE = "MODEL-1001"   # 上游不可用/HTTP 非 2xx/连接失败
+ERR_BREAKER_OPEN = "MODEL-1002"  # 网关熔断
+ERR_NOT_CONFIGURED = "MODEL-1003"  # 路由/端点未配置
+
+CONFIG_HINT = "模型服务地址在 model_provider 配置或 OPS_LLM_BASE_URL 环境变量，均可配"
+
+CAPABILITY_CHAT = "CHAT"
+CAPABILITY_EMBEDDING = "EMBEDDING"
+CAPABILITY_RERANK = "RERANK"
+
+_ESTIMATED_CHARS_PER_TOKEN = 4  # 粗略估算口径（中英混合偏保守）
+
+
+# ---- AES-256-GCM（与 identity.service 同构；engines 层分层约束见文件头） -------
+def _derive_key(master_key: str) -> bytes:
+    return hashlib.sha256(master_key.encode("utf-8")).digest()
+
+
+def encrypt_secret(plain: str, master_key: str | None = None) -> bytes:
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    key = _derive_key(master_key or get_settings().master_key)
+    nonce12 = uuid.uuid4().bytes[:12]
+    return nonce12 + AESGCM(key).encrypt(nonce12, plain.encode("utf-8"), None)
+
+
+def decrypt_secret(cipher_text: bytes, master_key: str | None = None) -> str:
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    key = _derive_key(master_key or get_settings().master_key)
+    nonce12, ct = bytes(cipher_text[:12]), bytes(cipher_text[12:])
+    return AESGCM(key).decrypt(nonce12, ct, None).decode("utf-8")
+
+
+# ---- 路由解析结果 ------------------------------------------------------------
+@dataclass
+class ResolvedRoute:
+    """resolve 结果：调用与计量所需的最小上下文（api_key 仅内存，不落日志）。"""
+
+    base_url: str
+    model_name: str
+    api_key: str | None = None
+    config_id: int | None = None
+    provider_id: int | None = None
+    max_tokens: int | None = None
+    temperature: float | None = None
+    route_key: str | None = None
+    source: str = "db"  # db | env
+
+
+@dataclass
+class _BreakerState:
+    failures: int = 0
+    opened_until: float = 0.0
+
+    def is_open(self, now: float) -> bool:
+        return now < self.opened_until
+
+
+# ---- 同步门面 ----------------------------------------------------------------
+class ModelGateway:
+    """模型网关同步门面（core Service / Celery worker 用）。
+
+    sessionmaker / client_factory 可注入（测试用 MockTransport；生产缺省走
+    persistence 默认 sessionmaker + EgressGuard.client）。
+    """
+
+    def __init__(
+        self,
+        sessionmaker: Any = None,
+        settings: Any = None,
+        client_factory: Callable[[str, str], Any] | None = None,
+    ) -> None:
+        self._sm = sessionmaker
+        self._settings = settings or get_settings()
+        self._client_factory = client_factory or self._default_client
+        self._breakers: dict[int, _BreakerState] = {}
+
+    # ---- 基础设施 ----
+    @staticmethod
+    def _default_client(base_url: str, purpose: str = "model"):  # noqa: ANN201
+        from backend.shared.security.egress import EgressGuard
+
+        return EgressGuard().client(purpose=purpose, timeout_s=get_settings().llm_timeout_s)
+
+    def _session(self):  # noqa: ANN201
+        if self._sm is not None:
+            return self._sm()
+        from backend.shared.persistence import base as pbase
+
+        return pbase._get_default_sessionmaker()()
+
+    def _breaker(self, config_id: int) -> _BreakerState:
+        return self._breakers.setdefault(config_id, _BreakerState())
+
+    # ---- 路由解析（02 §7.2） ----
+    def resolve(self, capability: str, route_key: str | None = None) -> ResolvedRoute:
+        """DB model_route 精确匹配 > 平台默认（route_key NULL），priority 大者优先；
+        DB 无配置回退 OPS_LLM_* 环境变量；两者皆无 → MODEL-1003。"""
+        from sqlalchemy import select
+
+        from backend.core.engines.model_gateway.models import (
+            ModelConfig,
+            ModelProvider,
+            ModelRoute,
+        )
+
+        with self._session() as session:
+            row = (
+                session.execute(
+                    select(ModelRoute, ModelConfig, ModelProvider)
+                    .join(ModelConfig, ModelRoute.config_id == ModelConfig.config_id)
+                    .join(ModelProvider, ModelConfig.provider_id == ModelProvider.provider_id)
+                    .where(
+                        ModelRoute.enabled.is_(True),
+                        ModelConfig.enabled.is_(True),
+                        ModelProvider.enabled.is_(True),
+                        ModelConfig.capability == capability,
+                        ModelRoute.route_key == route_key,
+                    )
+                    .order_by(ModelRoute.priority.desc())
+                    .limit(1)
+                ).first()
+                if route_key is not None
+                else None
+            )
+            if row is None:
+                row = session.execute(
+                    select(ModelRoute, ModelConfig, ModelProvider)
+                    .join(ModelConfig, ModelRoute.config_id == ModelConfig.config_id)
+                    .join(ModelProvider, ModelConfig.provider_id == ModelProvider.provider_id)
+                    .where(
+                        ModelRoute.enabled.is_(True),
+                        ModelConfig.enabled.is_(True),
+                        ModelProvider.enabled.is_(True),
+                        ModelConfig.capability == capability,
+                        ModelRoute.route_key.is_(None),
+                    )
+                    .order_by(ModelRoute.priority.desc())
+                    .limit(1)
+                ).first()
+            if row is not None:
+                route, config, provider = row
+                return ResolvedRoute(
+                    base_url=provider.base_url,
+                    model_name=config.model_name,
+                    api_key=self._load_api_key(session, provider),
+                    config_id=config.config_id,
+                    provider_id=provider.provider_id,
+                    max_tokens=config.max_tokens,
+                    temperature=float(config.temperature) if config.temperature is not None else None,
+                    route_key=route.route_key,
+                    source="db",
+                )
+
+        # 环境变量兜底（部署一条命令可配；见 scripts/seed_model_provider.py）
+        base_url = self._settings.llm_base_url
+        model_name = getattr(self._settings, "llm_model", None)
+        if base_url and model_name:
+            return ResolvedRoute(
+                base_url=base_url.rstrip("/"),
+                model_name=model_name,
+                api_key=self._settings.llm_api_key,
+                config_id=None,
+                route_key=route_key,
+                source="env",
+            )
+        raise ApiError(ERR_NOT_CONFIGURED, details={
+            "capability": capability, "route_key": route_key, "hint": CONFIG_HINT,
+        })
+
+    def _load_api_key(self, session: Any, provider: Any) -> str | None:
+        """凭据注入（02 §7.4）：credential.cipher_text 优先，其次 provider.api_key_cipher。"""
+        from sqlalchemy import text as sa_text
+
+        if provider.credential_id is not None:
+            cipher = session.execute(
+                sa_text("SELECT cipher_text FROM public.credential WHERE credential_id = :cid"),
+                {"cid": provider.credential_id},
+            ).scalar()
+            if cipher is not None:
+                return decrypt_secret(bytes(cipher))
+        if provider.api_key_cipher:
+            return decrypt_secret(bytes(provider.api_key_cipher))
+        return None
+
+    # ---- 三适配（02 §7.3） ----
+    def chat(self, messages: list[dict], *, route_key: str | None = None, **kw: Any) -> dict:
+        """OpenAI 兼容 POST {base_url}/chat/completions → {content, usage, model}。"""
+        route = self.resolve(CAPABILITY_CHAT, route_key)
+        started = time.monotonic()
+        payload: dict[str, Any] = {"model": route.model_name, "messages": messages}
+        max_tokens = kw.pop("max_tokens", route.max_tokens)
+        temperature = kw.pop("temperature", route.temperature)
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
+        if temperature is not None:
+            payload["temperature"] = temperature
+        payload.update(kw)
+        try:
+            body = self._post(route, "/chat/completions", payload)
+        except ApiError:
+            self._record_usage(route, CAPABILITY_CHAT, None, None, started, True, failed=True)
+            raise
+        usage = body.get("usage") or {}
+        latency_ms = self._record_usage(
+            route, CAPABILITY_CHAT,
+            usage.get("prompt_tokens"), usage.get("completion_tokens"), started,
+            estimated=usage.get("prompt_tokens") is None,
+        )
+        choices = body.get("choices") or [{}]
+        return {
+            "content": (choices[0].get("message") or {}).get("content", ""),
+            "finish_reason": choices[0].get("finish_reason"),
+            "usage": usage,
+            "model": body.get("model", route.model_name),
+            "config_id": route.config_id,
+            "latency_ms": latency_ms,
+        }
+
+    def chat_stream(
+        self, messages: list[dict], *, route_key: str | None = None, **kw: Any
+    ) -> Iterator[str]:
+        """同端点 stream=true：SSE 增量迭代器（SSE 消费/聚合策略在 agent 王国）。
+        全流结束后落一条 usage_log（tokens 缺失按估算）。"""
+        route = self.resolve(CAPABILITY_CHAT, route_key)
+        started = time.monotonic()
+        payload: dict[str, Any] = {
+            "model": route.model_name, "messages": messages, "stream": True,
+        }
+        if route.max_tokens is not None:
+            payload["max_tokens"] = route.max_tokens
+        if route.temperature is not None:
+            payload["temperature"] = route.temperature
+        payload.update(kw)
+        client = self._client_factory(route.base_url, "model")
+        self._breaker_check(route)
+        prompt_est = _estimate_tokens(json.dumps(messages, ensure_ascii=False))
+        completion_chars = 0
+        try:
+            with client.stream(
+                "POST",
+                f"{route.base_url.rstrip('/')}/chat/completions",
+                json=payload,
+                headers=self._headers(route),
+            ) as resp:
+                if resp.status_code >= 300:
+                    _raise_unavailable("chat_stream", resp.status_code)
+                for line in resp.iter_lines():
+                    if not line or not line.startswith("data:"):
+                        continue
+                    data = line[len("data:"):].strip()
+                    if data == "[DONE]":
+                        break
+                    chunk = json.loads(data)
+                    delta = ((chunk.get("choices") or [{}])[0].get("delta") or {})
+                    piece = delta.get("content") or ""
+                    if piece:
+                        completion_chars += len(piece)
+                        yield piece
+        except ApiError:
+            self._record_usage(route, CAPABILITY_CHAT, None, None, started, True, failed=True)
+            self._breaker_fail(route)
+            raise
+        except Exception as exc:  # noqa: BLE001 —— 传输层异常统一收口
+            self._record_usage(route, CAPABILITY_CHAT, None, None, started, True, failed=True)
+            self._breaker_fail(route)
+            raise ApiError(ERR_UNAVAILABLE, details={"op": "chat_stream", "reason": str(exc)}) from exc
+        self._record_usage(
+            route, CAPABILITY_CHAT,
+            prompt_est, max(1, completion_chars // _ESTIMATED_CHARS_PER_TOKEN) if completion_chars else 0,
+            started, estimated=True,
+        )
+        self._breaker_success(route)
+
+    def embed(self, texts: list[str], *, route_key: str | None = None) -> list[list[float]]:
+        """OpenAI 兼容 POST {base_url}/embeddings {model, input} → 向量列表。"""
+        route = self.resolve(CAPABILITY_EMBEDDING, route_key)
+        started = time.monotonic()
+        try:
+            body = self._post(route, "/embeddings", {"model": route.model_name, "input": texts})
+        except ApiError:
+            self._record_usage(route, CAPABILITY_EMBEDDING, None, None, started, True, failed=True)
+            raise
+        usage = body.get("usage") or {}
+        latency_ms = self._record_usage(
+            route, CAPABILITY_EMBEDDING,
+            usage.get("prompt_tokens"), None, started,
+            estimated=usage.get("prompt_tokens") is None,
+        )
+        _ = latency_ms
+        return [item["embedding"] for item in body.get("data", [])]
+
+    def rerank(
+        self, query: str, documents: list[str], *, route_key: str | None = None, top_n: int | None = None,
+    ) -> list[dict]:
+        """Rerank 无 OpenAI 兼容标准：按常见 POST {base_url}/rerank（Cohere/Jina 风格）
+        {model, query, documents, top_n} → results[{index, relevance_score}] 实现。"""
+        route = self.resolve(CAPABILITY_RERANK, route_key)
+        started = time.monotonic()
+        payload: dict[str, Any] = {"model": route.model_name, "query": query, "documents": documents}
+        if top_n is not None:
+            payload["top_n"] = top_n
+        try:
+            body = self._post(route, "/rerank", payload)
+        except ApiError:
+            self._record_usage(route, CAPABILITY_RERANK, None, None, started, True, failed=True)
+            raise
+        self._record_usage(
+            route, CAPABILITY_RERANK,
+            _estimate_tokens(query) + sum(_estimate_tokens(d) for d in documents), None,
+            started, estimated=True,
+        )
+        results = [
+            {"index": r["index"], "score": r.get("relevance_score", r.get("score")),
+             "document": documents[r["index"]]}
+            for r in body.get("results", [])
+        ]
+        results.sort(key=lambda r: r["score"], reverse=True)
+        return results
+
+    # ---- HTTP 收口 ----
+    @staticmethod
+    def _headers(route: ResolvedRoute) -> dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        rid = request_id_var.get()
+        if rid:
+            headers["X-Request-Id"] = str(rid)
+        if route.api_key:
+            headers["Authorization"] = f"Bearer {route.api_key}"
+        return headers
+
+    def _breaker_check(self, route: ResolvedRoute) -> None:
+        if route.config_id is None:
+            return
+        state = self._breaker(route.config_id)
+        if state.is_open(time.monotonic()):
+            raise ApiError(ERR_BREAKER_OPEN, details={
+                "config_id": route.config_id,
+                "cooldown_s": self._settings.model_breaker_cooldown_s,
+            })
+
+    def _breaker_fail(self, route: ResolvedRoute) -> None:
+        if route.config_id is None:
+            return
+        state = self._breaker(route.config_id)
+        state.failures += 1
+        if state.failures >= self._settings.model_breaker_threshold:
+            state.opened_until = time.monotonic() + self._settings.model_breaker_cooldown_s
+
+    def _breaker_success(self, route: ResolvedRoute) -> None:
+        if route.config_id is None:
+            return
+        self._breaker(route.config_id).failures = 0
+
+    def _post(self, route: ResolvedRoute, path: str, payload: dict) -> dict:
+        self._breaker_check(route)
+        client = self._client_factory(route.base_url, "model")
+        try:
+            resp = client.post(
+                f"{route.base_url.rstrip('/')}{path}",
+                json=payload,
+                headers=self._headers(route),
+            )
+            if resp.status_code >= 300:
+                self._breaker_fail(route)
+                _raise_unavailable(path, resp.status_code)
+            body = resp.json()
+        except ApiError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            self._breaker_fail(route)
+            raise ApiError(ERR_UNAVAILABLE, details={"op": path, "reason": str(exc)}) from exc
+        self._breaker_success(route)
+        return body
+
+    # ---- 用量（02 §7.4：独立短事务，业务回滚不丢计量） ----
+    def _record_usage(
+        self, route: ResolvedRoute, capability: str,
+        prompt_tokens: int | None, completion_tokens: int | None,
+        started: float, estimated: bool, failed: bool = False,
+    ) -> int:
+        from backend.core.engines.model_gateway.models import UsageLog
+        from backend.shared.common.timeutil import utcnow
+
+        latency_ms = int((time.monotonic() - started) * 1000)
+        try:
+            with self._session() as session, session.begin():
+                session.add(UsageLog(
+                    config_id=route.config_id,
+                    capability=capability,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    latency_ms=latency_ms,
+                    estimated=estimated,
+                    request_id=request_id_var.get() or None,
+                    created_at=utcnow(),
+                    created_by="system",
+                ))
+        except Exception:  # noqa: BLE001 —— 计量失败不阻断业务调用（02 §7.4 缓冲重投 TODO）
+            pass
+        if not failed:
+            self._breaker_success(route)
+        return latency_ms
+
+
+def _raise_unavailable(op: str, status: int) -> None:
+    raise ApiError(ERR_UNAVAILABLE, details={"op": op, "status": status})
+
+
+def _estimate_tokens(text: str) -> int:
+    return max(1, len(text) // _ESTIMATED_CHARS_PER_TOKEN)
+
+
+# ---- 异步门面（agent 王国经 shared/contracts.ModelContract.async_gateway 获取） ----
+class AsyncModelGateway(ModelGateway):
+    """异步门面：httpx.AsyncClient 经 EgressGuard.async_client（M0-MG-02 补齐）。"""
+
+    def __init__(
+        self,
+        sessionmaker: Any = None,
+        settings: Any = None,
+        async_client_factory: Callable[[str, str], Any] | None = None,
+    ) -> None:
+        super().__init__(sessionmaker=sessionmaker, settings=settings)
+        self._async_client_factory = async_client_factory or self._default_async_client
+
+    @staticmethod
+    def _default_async_client(base_url: str, purpose: str = "model"):  # noqa: ANN201
+        from backend.shared.security.egress import EgressGuard
+
+        return EgressGuard().async_client(purpose=purpose, timeout_s=get_settings().llm_timeout_s)
+
+    def async_gateway(self) -> "AsyncModelGateway":
+        """shared/contracts.ModelContract 入口：返回自身（进程内实现，拆服务换 HTTP）。"""
+        return self
+
+    async def chat(self, messages: list[dict], *, route_key: str | None = None, **kw: Any) -> dict:
+        route = self.resolve(CAPABILITY_CHAT, route_key)
+        started = time.monotonic()
+        payload: dict[str, Any] = {"model": route.model_name, "messages": messages}
+        if route.max_tokens is not None:
+            payload["max_tokens"] = route.max_tokens
+        if route.temperature is not None:
+            payload["temperature"] = route.temperature
+        payload.update(kw)
+        self._breaker_check(route)
+        client = self._async_client_factory(route.base_url, "model")
+        try:
+            resp = await client.post(
+                f"{route.base_url.rstrip('/')}/chat/completions",
+                json=payload, headers=self._headers(route),
+            )
+            if resp.status_code >= 300:
+                self._breaker_fail(route)
+                _raise_unavailable("chat", resp.status_code)
+            body = resp.json()
+        except ApiError:
+            self._record_usage(route, CAPABILITY_CHAT, None, None, started, True, failed=True)
+            raise
+        except Exception as exc:  # noqa: BLE001
+            self._record_usage(route, CAPABILITY_CHAT, None, None, started, True, failed=True)
+            self._breaker_fail(route)
+            raise ApiError(ERR_UNAVAILABLE, details={"op": "chat", "reason": str(exc)}) from exc
+        usage = body.get("usage") or {}
+        latency_ms = self._record_usage(
+            route, CAPABILITY_CHAT,
+            usage.get("prompt_tokens"), usage.get("completion_tokens"), started,
+            estimated=usage.get("prompt_tokens") is None,
+        )
+        choices = body.get("choices") or [{}]
+        return {
+            "content": (choices[0].get("message") or {}).get("content", ""),
+            "finish_reason": choices[0].get("finish_reason"),
+            "usage": usage,
+            "model": body.get("model", route.model_name),
+            "config_id": route.config_id,
+            "latency_ms": latency_ms,
+        }
+
+    async def chat_stream(
+        self, messages: list[dict], *, route_key: str | None = None, **kw: Any
+    ) -> AsyncIterator[str]:
+        route = self.resolve(CAPABILITY_CHAT, route_key)
+        started = time.monotonic()
+        payload: dict[str, Any] = {"model": route.model_name, "messages": messages, "stream": True}
+        payload.update(kw)
+        self._breaker_check(route)
+        client = self._async_client_factory(route.base_url, "model")
+        completion_chars = 0
+        try:
+            async with client.stream(
+                "POST", f"{route.base_url.rstrip('/')}/chat/completions",
+                json=payload, headers=self._headers(route),
+            ) as resp:
+                if resp.status_code >= 300:
+                    self._breaker_fail(route)
+                    _raise_unavailable("chat_stream", resp.status_code)
+                async for line in resp.aiter_lines():
+                    if not line or not line.startswith("data:"):
+                        continue
+                    data = line[len("data:"):].strip()
+                    if data == "[DONE]":
+                        break
+                    chunk = json.loads(data)
+                    piece = ((chunk.get("choices") or [{}])[0].get("delta") or {}).get("content") or ""
+                    if piece:
+                        completion_chars += len(piece)
+                        yield piece
+        except ApiError:
+            self._record_usage(route, CAPABILITY_CHAT, None, None, started, True, failed=True)
+            raise
+        except Exception as exc:  # noqa: BLE001
+            self._record_usage(route, CAPABILITY_CHAT, None, None, started, True, failed=True)
+            self._breaker_fail(route)
+            raise ApiError(ERR_UNAVAILABLE, details={"op": "chat_stream", "reason": str(exc)}) from exc
+        self._record_usage(
+            route, CAPABILITY_CHAT,
+            _estimate_tokens(json.dumps(messages, ensure_ascii=False)),
+            max(1, completion_chars // _ESTIMATED_CHARS_PER_TOKEN) if completion_chars else 0,
+            started, estimated=True,
+        )
+        self._breaker_success(route)
+
+    async def embed(self, texts: list[str], *, route_key: str | None = None) -> list[list[float]]:
+        route = self.resolve(CAPABILITY_EMBEDDING, route_key)
+        started = time.monotonic()
+        self._breaker_check(route)
+        client = self._async_client_factory(route.base_url, "model")
+        try:
+            resp = await client.post(
+                f"{route.base_url.rstrip('/')}/embeddings",
+                json={"model": route.model_name, "input": texts},
+                headers=self._headers(route),
+            )
+            if resp.status_code >= 300:
+                self._breaker_fail(route)
+                _raise_unavailable("embeddings", resp.status_code)
+            body = resp.json()
+        except ApiError:
+            self._record_usage(route, CAPABILITY_EMBEDDING, None, None, started, True, failed=True)
+            raise
+        except Exception as exc:  # noqa: BLE001
+            self._record_usage(route, CAPABILITY_EMBEDDING, None, None, started, True, failed=True)
+            self._breaker_fail(route)
+            raise ApiError(ERR_UNAVAILABLE, details={"op": "embeddings", "reason": str(exc)}) from exc
+        usage = body.get("usage") or {}
+        self._record_usage(
+            route, CAPABILITY_EMBEDDING,
+            usage.get("prompt_tokens"), None, started,
+            estimated=usage.get("prompt_tokens") is None,
+        )
+        return [item["embedding"] for item in body.get("data", [])]
+
+    async def rerank(
+        self, query: str, documents: list[str], *, route_key: str | None = None, top_n: int | None = None,
+    ) -> list[dict]:
+        route = self.resolve(CAPABILITY_RERANK, route_key)
+        started = time.monotonic()
+        self._breaker_check(route)
+        payload: dict[str, Any] = {"model": route.model_name, "query": query, "documents": documents}
+        if top_n is not None:
+            payload["top_n"] = top_n
+        client = self._async_client_factory(route.base_url, "model")
+        try:
+            resp = await client.post(
+                f"{route.base_url.rstrip('/')}/rerank", json=payload, headers=self._headers(route),
+            )
+            if resp.status_code >= 300:
+                self._breaker_fail(route)
+                _raise_unavailable("rerank", resp.status_code)
+            body = resp.json()
+        except ApiError:
+            self._record_usage(route, CAPABILITY_RERANK, None, None, started, True, failed=True)
+            raise
+        except Exception as exc:  # noqa: BLE001
+            self._record_usage(route, CAPABILITY_RERANK, None, None, started, True, failed=True)
+            self._breaker_fail(route)
+            raise ApiError(ERR_UNAVAILABLE, details={"op": "rerank", "reason": str(exc)}) from exc
+        self._record_usage(
+            route, CAPABILITY_RERANK,
+            _estimate_tokens(query) + sum(_estimate_tokens(d) for d in documents), None,
+            started, estimated=True,
+        )
+        results = [
+            {"index": r["index"], "score": r.get("relevance_score", r.get("score")),
+             "document": documents[r["index"]]}
+            for r in body.get("results", [])
+        ]
+        results.sort(key=lambda r: r["score"], reverse=True)
+        return results
+
+
+__all__ = [
+    "AsyncModelGateway", "ModelGateway", "ModelGatewayStub", "ResolvedRoute",
+    "encrypt_secret", "decrypt_secret",
+    "ERR_UNAVAILABLE", "ERR_BREAKER_OPEN", "ERR_NOT_CONFIGURED", "CONFIG_HINT",
+]
+
+# 兼容别名：bootstrap/composition.py 历史注册名 ModelGatewayStub → 真实网关
+# （组合根无需改动即获得最小可用网关；骨架偏差就此消除）。
+ModelGatewayStub = ModelGateway  # noqa: F841

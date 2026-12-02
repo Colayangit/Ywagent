@@ -1,0 +1,40 @@
+# 冻结样例（方案 §4.4 DB_CONNECTION_PRESSURE v2 全字段；必须通过发布校验）
+code: DB_CONNECTION_PRESSURE
+version: 2
+enabled: true
+scope:
+  environment: production
+  business: order
+trigger:                        # 锚点告警
+  event_type: db_connections_high
+conditions:                     # 全部满足才成立（ALL 三值组合）
+  all:
+    - metric: db.connection_usage
+      operator: gte
+      value: 90
+      unit: percent
+      duration_s: 300           # 持续窗口
+      min_coverage_ratio: 0.8   # 最小时间覆盖率
+      max_sample_gap_s: 90      # 相邻样本最大间隔
+    - alert_type: db_acquire_timeout
+      min_count: 1
+time:                           # symptom.occurred_at − anchor.occurred_at ∈ [min, max]
+  basis: occurred_at
+  min_delay_s: 0
+  max_delay_s: 300
+topology:
+  relationship: DEPENDS_ON
+  direction: reverse
+  max_depth: 2
+exclusions:
+  - maintenance_window
+  - asset_disabled
+evidence:
+  required: [anchor_alert, symptom_alert, active_dependency]
+  supporting: [db_rejected_connections, connection_pool_wait]
+conclusion:
+  code: suspected_connection_pressure
+  severity: high
+actions:
+  - type: create_ticket         # 处置意图，由独立处置模块执行
+    policy: production_database_incident

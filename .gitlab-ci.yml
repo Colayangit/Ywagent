@@ -1,0 +1,80 @@
+# GitLab CI 流水线（M0-CI-03）。内网使用本文件；GitHub 版为等价镜像
+# （.github/workflows/ci.yml），两者 job 划分一致，修改须同步。
+# 说明：OPS_DB_DSN 为金仓实库连接占位，由 CI 变量注入；未配置时持久层集成测试自动 skip。
+
+stages:
+  - lint
+  - test
+  - build
+
+variables:
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+  # OPS_DB_DSN: 在 GitLab CI/CD Variables 中配置（kingbase+psycopg2://...）
+
+cache:
+  paths:
+    - .cache/pip
+
+lint:ruff:
+  stage: lint
+  image: python:3.11-slim
+  script:
+    - pip install ruff
+    - ruff check backend probe --select E4,E7,E9,F   # 默认规则集（ruff>=0.4 文档口径）；扩展规则待基线清理后另卡开启
+
+lint:imports:
+  stage: lint
+  image: python:3.11-slim
+  script:
+    - pip install -e ".[dev]" import-linter
+    - lint-imports
+
+lint:contracts:
+  stage: lint
+  image: python:3.11-slim
+  script:
+    - pip install pyyaml jsonschema
+    - python scripts/check_contracts.py
+
+test:pytest:
+  stage: test
+  image: python:3.11-slim
+  variables:
+    OPS_DB_DSN: "$OPS_DB_DSN"   # 占位：CI 变量注入金仓 DSN；缺省时相关测试 skip
+  script:
+    - pip install -e ".[dev]"
+    - pytest tests/ probe/tests/ -q
+
+test:mypy:
+  stage: test
+  image: python:3.11-slim
+  allow_failure: true   # 暂定：骨架期类型告警不阻塞，M1 收敛后取消
+  script:
+    - pip install -e ".[dev]"
+    - mypy backend
+
+build:frontend:
+  stage: build
+  image: node:22
+  cache:
+    key: pnpm
+    paths:
+      - frontend/.pnpm-store
+  script:
+    - corepack enable
+    - cd frontend && pnpm install --frozen-lockfile && pnpm run build
+  artifacts:
+    paths:
+      - frontend/dist
+    expire_in: 1 week
+
+build:probe:
+  stage: build
+  image: python:3.11-slim
+  script:
+    - pip install pyinstaller
+    - bash scripts/build_probe.sh
+  artifacts:
+    paths:
+      - probe/dist/
+    expire_in: 1 week

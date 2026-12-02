@@ -1,0 +1,24 @@
+# /etc/systemd/system/ywprobe.service
+# 安装：cp ywprobe /usr/local/bin/ && cp probe.yaml /etc/ywprobe/ && systemctl enable --now ywprobe
+[Unit]
+Description=YW Agent Probe (Python)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ywprobe
+Group=ywprobe
+ExecStart=/usr/local/bin/ywprobe --config /etc/ywprobe/probe.yaml
+Restart=always
+RestartSec=5
+# 03 §10.2：非 root + ProtectSystem=strict，只给 buffer/凭证目录写权限
+ProtectSystem=strict
+ReadWritePaths=/var/lib/ywprobe
+ProtectHome=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

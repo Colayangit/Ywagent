@@ -1,0 +1,56 @@
+"""business/task：任务中心 Service（M0-TK-06）——Router 与引擎间的薄门面。
+
+Router 只做参数校验 + 本 Service 调用（AGENTS.md 原则 6）；
+状态机/CAS/对账唯一约束裁决全部在 TaskEngine（core/engines/task）。
+写操作经 @transactional(REQUIRED) 开启事务边界；引擎内部 commit 兼容
+（submit/reconcile 自带提交点），异常由事务边界统一回滚。
+"""
+
+from __future__ import annotations
+
+from backend.core.engines.task.engine import TaskEngine
+from backend.shared.persistence.base import transactional
+
+
+class TaskService:
+    """任务中心用例编排（薄门面）。"""
+
+    @transactional()
+    def list_jobs(self, *, status: str | None = None, job_type: str | None = None,
+                  queue: str | None = None, page: int = 1, page_size: int = 20) -> dict:
+        return TaskEngine().list_jobs(
+            status=status, job_type=job_type, queue=queue,
+            page=page, page_size=page_size,
+        )
+
+    @transactional()
+    def get_job(self, job_id: int) -> dict:
+        return TaskEngine().get_job(job_id)
+
+    @transactional()
+    def retry_job(self, job_id: int, operator: str) -> dict:
+        new_id = TaskEngine().retry_job(job_id, operator)
+        return {"job_id": new_id}
+
+    @transactional()
+    def cancel_job(self, job_id: int, reason: str, operator: str) -> dict:
+        result = TaskEngine().request_cancel(job_id, reason, operator)
+        return {"job_id": job_id, "status": result}
+
+    @transactional()
+    def reconcile_job(self, job_id: int, *, expected_revision: int, conclusion: str,
+                      basis: str, external_ref: str | None, operator: str) -> dict:
+        final = TaskEngine().reconcile_job(
+            job_id, expected_revision, conclusion, basis, external_ref, operator
+        )
+        return {"job_id": job_id, "status": final, "conclusion": conclusion,
+                "reconciled_by": operator}
+
+    @transactional()
+    def reconcile_outbox(self, outbox_id: int, *, expected_revision: int, conclusion: str,
+                         basis: str, external_ref: str | None, operator: str) -> dict:
+        status = TaskEngine().reconcile_outbox(
+            outbox_id, expected_revision, conclusion, basis, external_ref, operator
+        )
+        return {"outbox_id": outbox_id, "status": status, "conclusion": conclusion,
+                "reconciled_by": operator}

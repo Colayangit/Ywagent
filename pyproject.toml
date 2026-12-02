@@ -1,0 +1,124 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "yw-agent-backend"
+version = "0.1.0"
+description = "智能运维助手 · 后端单体（backend/）"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.29",
+    "pydantic>=2.6",
+    "pydantic-settings>=2.2",
+    "sqlalchemy>=2.0",
+    "alembic>=1.13",
+    "celery>=5.3",
+    "redis>=5.0",
+    "orjson>=3.10",
+    "httpx>=0.27",
+    "PyYAML>=6.0",
+    "argon2-cffi>=23.1",      # 密码哈希 Argon2id（TECH_STACK.md §2 已登记）
+    "PyJWT>=2.8",             # 访问令牌 JWT HS256（TECH_STACK.md §2 已登记）
+    "cryptography>=42.0",     # credential AES-256-GCM（已在依赖树，显式声明）
+    "jsonschema>=4.21",       # 诊断规则双 Schema 校验（TECH_STACK.md §2 已登记）
+    "minio>=7.2",             # 对象存储 SDK（02 §6.3 大对象；OPS_MINIO_* 已配置）
+    "neo4j>=5.0",             # Neo4j Python driver（图谱唯一通道，TECH_STACK.md §2 已登记）
+    "jieba>=0.42",            # 中文分词（chunk_term/关键词通道预分词，TECH_STACK.md 已登记 M2-KN）
+    "pdfplumber>=0.11",       # PDF 解析（知识入库按类型解析，TECH_STACK.md 已登记 M2-KN）
+    "python-docx>=1.1",       # Word 解析（知识入库按类型解析，TECH_STACK.md 已登记 M2-KN）
+    "openpyxl>=3.1",          # Excel 解析（知识入库按类型解析，TECH_STACK.md 已登记 M2-KN）
+    "pymilvus>=2.4",          # Milvus 向量库 SDK（VectorStore 唯一实现，TECH_STACK.md §2 已登记）
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.4",
+    "mypy>=1.9",
+    "import-linter>=2.0",
+]
+
+[tool.setuptools]
+packages = { find = { include = ["backend*"] } }
+
+[tool.setuptools.package-data]
+"*" = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "probe/tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+
+# LINTER 契约（AGENTS.md §2，M0-CI-02）：依赖单向 agent -> shared <- core；
+# 组合根唯一位于 backend/bootstrap（不在契约 layers 内，允许感知实现）。
+# 运行：lint-imports（CI 步骤）。
+[tool.importlinter]
+root_packages = ["backend"]
+
+[[tool.importlinter.contracts]]
+name = "agent 不得 import core（王国间只走 shared/contracts Protocol）"
+type = "forbidden"
+source_modules = ["backend.agent"]
+forbidden_modules = ["backend.core"]
+
+[[tool.importlinter.contracts]]
+name = "core 不得 import agent"
+type = "forbidden"
+source_modules = ["backend.core"]
+forbidden_modules = ["backend.agent"]
+
+[[tool.importlinter.contracts]]
+name = "layers: shared <- core（core 可用 shared，shared 不得感知 core/agent）"
+type = "layers"
+layers = ["backend.core", "backend.shared"]
+
+[[tool.importlinter.contracts]]
+name = "core.engines 不得 import backend.core.modules"
+type = "forbidden"
+source_modules = ["backend.core.engines"]
+forbidden_modules = ["backend.core.modules"]
+
+[[tool.importlinter.contracts]]
+name = "modules 横向只经 Service 层（visibility 近似：跨模块只许 import 对方 service）"
+type = "forbidden"
+source_modules = ["backend.core.modules"]
+forbidden_modules = ["backend.core.modules"]
+ignore_imports = [
+    # 跨模块唯一合法路径：from backend.core.modules.Y.service import YService
+    # （同模块内部 import 不受本契约约束，见 scripts/check_contracts.py 同名检查）
+    # M0-ID/AU：identity/authorization 经 audit 模块 recorder 记审计（03 §19 同事务/独立事务口径）
+    "backend.core.modules.identity.service -> backend.core.modules.audit.service",
+    "backend.core.modules.identity.service -> backend.core.modules.authorization.service",
+    "backend.core.modules.authorization.service -> backend.core.modules.audit.service",
+    # M1-AL/IN：alert 归并回调 incident 关联与状态重算（03 §1.4 步骤 2 / 04 §4）
+    "backend.core.modules.alert.service -> backend.core.modules.incident.service",
+    "backend.core.modules.incident.service -> backend.core.modules.audit.service",
+    # M1-MT/DS：datasource 保存/测试连接审计（03 §19 同事务口径）
+    "backend.core.modules.datasource.service -> backend.core.modules.audit.service",
+    # M1-WO：诊断编排候选落库后调 disposition.execute_intent（03 §21 同事务口径）
+    "backend.core.modules.diagnosis.orchestrator -> backend.core.modules.disposition.service",
+    "backend.core.modules.disposition.service -> backend.core.modules.ticket.service",
+    "backend.core.modules.ticket.service -> backend.core.modules.audit.service",
+    # M1-PRB：probe 注册下发身份凭证密文（复用 identity AESGCM）、ALERT/RECOVERY 经
+    # AlertService 公开接口转标准告警（进程内）、探针操作审计（03 §10.3/§19）
+    "backend.core.modules.probe.service -> backend.core.modules.identity.service",
+    "backend.core.modules.probe.service -> backend.core.modules.alert.service",
+    "backend.core.modules.probe.service -> backend.core.modules.audit.service",
+    # M1-AS/RL：topology 导入经 asset.service 登记资产、release.service 发布激活、
+    # topology/release 状态变更记审计（方案 §4.2/§4.3、03 §19）
+    "backend.core.modules.topology.service -> backend.core.modules.asset.service",
+    "backend.core.modules.topology.service -> backend.core.modules.release.service",
+    "backend.core.modules.topology.service -> backend.core.modules.audit.service",
+    "backend.core.modules.release.service -> backend.core.modules.audit.service",
+    # M2-KN：知识文档下架审计（03 §19 同事务口径）
+    "backend.core.modules.knowledge.service -> backend.core.modules.audit.service",
+]

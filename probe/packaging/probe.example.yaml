@@ -1,0 +1,16 @@
+# /etc/ywprobe/probe.yaml 示例（03 §10.2）
+platform_base_url: https://ops.example.com   # 必须_https（校验平台证书）
+ca_file: /etc/ywprobe/platform-ca.pem        # 自签 CA；用系统信任库时可省略
+collect_interval_s: 30
+heartbeat_interval_s: 30
+buffer_max_rows: 10000
+buffer_max_bytes: 524288000                  # 500MB
+log_keywords: []                             # 可选：本地日志关键字计数
+
+metrics:                                     # 阈值本地判断：越线 ALERT，回落 RECOVERY
+  cpu_percent: { warn_pct: 85 }
+  mem_percent: { warn_pct: 90 }
+  disk_percent: { warn_pct: 90 }
+  disk_inode_percent: { warn_pct: 85 }
+  process:                                   # 进程存活：{名称: pid}
+    mysqld: 0                                # 0 = 按名称匹配（骨架阶段按 pid）

@@ -1,0 +1,209 @@
+"""ToolExecutor 实装（M2-AG-04；02 §3.2 执行流水线）。
+
+流水线：run_token → AuthContext（contracts.resolve_auth_context）→ required_permissions
+校验（缺 → AUTH-1403 + 审计 tool_invocation DENIED 行）→ 输入校验（required 键，
+COMMON-0422）→ 契约方法调用（经 shared/contracts，agent 禁 import core；实现侧由
+composition 绑定 core Service，单测注入 fake 契约实现）→ 结果校验（dict + 非空，
+TOOL-1422）→ 摘要（≤200）→ 写 tool_invocation。
+
+不推送原始工具结果到 SSE（方案 §6.5）；tool.completed 只含摘要。
+超时：anyto_thread + fail_after(spec.timeout_s) → TOOL-1504。
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+import anyio
+
+from ..models import ToolInvocation
+from .registry import ToolRegistry, ToolSpec
+from backend.shared.common.errors import ApiError
+from backend.shared.common.ids import new_public_id
+from backend.shared.common.timeutil import utcnow
+from backend.shared import contracts
+
+
+def _write_invocation(
+    sessionmaker: Any, run_id: int, spec: ToolSpec, args_digest: str,
+    status: str, latency_ms: int | None, summary: str | None, error_code: str | None,
+) -> None:
+    """tool_invocation 审计行（只存摘要不存原始结果，06 §12.13）。"""
+    with sessionmaker() as session, session.begin():
+        session.add(ToolInvocation(
+            run_id=run_id,
+            tool_name=spec.name,
+            tool_version=spec.version,
+            contract_method=spec.contract_method,
+            required_permissions_json=list(spec.required_permissions),
+            args_digest=args_digest,
+            status=status,
+            timeout_s=int(spec.timeout_s),
+            latency_ms=latency_ms,
+            summary_text=(summary or "")[:200] or None,
+            error_code=error_code,
+            started_at=utcnow(),
+            created_by="agent",
+        ))
+
+
+def _digest(args: dict[str, Any]) -> str:
+    import hashlib
+    import json
+
+    return hashlib.sha256(json.dumps(args, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:64]
+
+
+class ToolExecutor:
+    """02 §3.2 执行流水线（权限→校验→契约调用→结果校验→审计）。"""
+
+    def __init__(self, registry: ToolRegistry, sessionmaker: Any = None) -> None:
+        self._registry = registry
+        self._sm = sessionmaker
+
+    def _session(self):  # noqa: ANN201
+        if self._sm is not None:
+            return self._sm
+        from backend.shared.persistence import base as pbase
+
+        return pbase._get_default_sessionmaker()
+
+    async def execute(
+        self, name: str, args: dict[str, Any], run_token: str, run_id: int | None = None,
+        *, enabled: bool = True,
+    ) -> dict[str, Any]:
+        started = time.monotonic()
+        try:
+            spec, handler = self._registry.get(name)
+        except KeyError as exc:
+            raise ApiError("TOOL-1404", details={"tool": name}) from exc
+        if handler is None:
+            raise ApiError("COMMON-0503", details={"reason": "tool_handler_unbound", "tool": name})
+
+        args_digest = _digest(args)
+        try:
+            ctx = contracts.resolve_auth_context(run_token)
+        except ApiError:
+            self._audit(run_id, spec, args_digest, "DENIED", None, None, "AUTH-1403")
+            raise
+
+        # 权限校验：缺 → AUTH-1403 + 审计 DENIED（任务卡 M2-AG-04 口径）
+        missing = [p for p in spec.required_permissions if p not in ctx.permission_codes]
+        if missing:
+            self._audit(run_id, spec, args_digest, "DENIED", 0, None, "AUTH-1403")
+            raise ApiError("AUTH-1403", details={"tool": name, "required": missing})
+        if not enabled:
+            self._audit(run_id, spec, args_digest, "DENIED", 0, None, "TOOL-1403")
+            raise ApiError("TOOL-1403", details={"tool": name, "reason": "disabled_by_assistant"})
+
+        # 输入校验（input_schema.required 键必须齐备）
+        missing_keys = [k for k in spec.input_schema.get("required", []) if k not in args]
+        if missing_keys:
+            self._audit(run_id, spec, args_digest, "VALIDATION", None, None, "COMMON-0422")
+            raise ApiError("COMMON-0422", details={"tool": name, "missing": missing_keys})
+
+        try:
+            with anyio.fail_after(spec.timeout_s):
+                result = await anyio.to_thread.run_sync(
+                    lambda: handler(args, run_token)  # noqa: ARG005
+                )
+        except TimeoutError as exc:
+            self._audit(run_id, spec, args_digest, "TIMEOUT", int((time.monotonic() - started) * 1000), None, "TOOL-1504")
+            raise ApiError("TOOL-1504", details={"tool": name, "timeout_s": spec.timeout_s}) from exc
+        except ApiError as exc:
+            self._audit(run_id, spec, args_digest, "FAILED", int((time.monotonic() - started) * 1000), None, exc.code)
+            raise
+
+        # 结果校验（输出必须为 dict；TOOL-1422）
+        if not isinstance(result, dict):
+            self._audit(run_id, spec, args_digest, "VALIDATION", int((time.monotonic() - started) * 1000), None, "TOOL-1422")
+            raise ApiError("TOOL-1422", details={"tool": name, "reason": "result_not_dict"})
+
+        latency_ms = int((time.monotonic() - started) * 1000)
+        summary = self._summary(spec, args, result)
+        self._audit(run_id, spec, args_digest, "OK", latency_ms, summary, None)
+        return {
+            "status": "OK",
+            "result": result,
+            "summary": summary,
+            "truncated": False,
+            "duration_ms": latency_ms,
+        }
+
+    def _audit(
+        self, run_id: int | None, spec: ToolSpec, args_digest: str,
+        status: str, latency_ms: int | None, summary: str | None, error_code: str | None,
+    ) -> None:
+        if run_id is None:
+            return
+        _write_invocation(self._session(), run_id, spec, args_digest, status, latency_ms, summary, error_code)
+
+    @staticmethod
+    def _summary(spec: ToolSpec, args: dict[str, Any], result: dict[str, Any]) -> str:
+        """tool.completed 授权摘要（≤200 字符，无原始结果）。"""
+        template = spec.summary_template
+        try:
+            text = template.format(**{**args, "result": result})
+        except (KeyError, IndexError):
+            text = f"{spec.name} 完成"
+        return text[:200]
+
+
+# ---- 首期 4 只读工具登记（02 §3.3 子集；实现侧 composition 绑定，单测注入 fake） ----
+
+def declare_default_tools(registry: ToolRegistry) -> None:
+    """登记 4 只读工具（M2-AG-04）：incident.search/get、knowledge.search、metric.query。"""
+    registry.declare(ToolSpec(
+        name="incident.search", version="1",
+        description="按资产/时间窗/状态查事件",
+        input_schema={"type": "object", "required": ["q"]},
+        output_schema={"type": "object"},
+        required_permissions=("tool:incident:read",),
+        contract_method="IncidentContract.search_incidents",
+        mcp_server="incident_mcp", timeout_s=10.0,
+        summary_template="事件查询命中 {result[total]} 条",
+    ))
+    registry.declare(ToolSpec(
+        name="incident.get", version="1",
+        description="事件详情（授权裁剪）",
+        input_schema={"type": "object", "required": ["incident_id"]},
+        output_schema={"type": "object"},
+        required_permissions=("tool:incident:read",),
+        contract_method="IncidentContract.get_incident",
+        mcp_server="incident_mcp", timeout_s=10.0,
+        summary_template="事件 {incident_id} 详情已取得",
+    ))
+    registry.declare(ToolSpec(
+        name="knowledge.search", version="1",
+        description="混合检索（按知识集授权）",
+        input_schema={"type": "object", "required": ["query"]},
+        output_schema={"type": "object"},
+        required_permissions=("tool:knowledge:read",),
+        contract_method="KnowledgeContract.retrieve",
+        mcp_server="knowledge_mcp", timeout_s=10.0,
+        summary_template="知识检索命中 {result[total]} 段",
+    ))
+    registry.declare(ToolSpec(
+        name="metric.query", version="1",
+        description="归一口径样本/聚合查询",
+        input_schema={"type": "object", "required": ["req"]},
+        output_schema={"type": "object"},
+        required_permissions=("tool:metric:read",),
+        contract_method="MetricContract.query_metric",
+        mcp_server="metric_mcp", timeout_s=10.0,
+        summary_template="指标查询返回 {result[total]} 点",
+    ))
+
+
+def bind_default_tools(registry: ToolRegistry) -> None:
+    """绑定契约 handler：首期全部进程内调用 shared/contracts 域实现。"""
+    registry.bind("incident.search", lambda args, run_token: contracts.contract_impl("incident").search_incidents(args.get("q") or {}, run_token))
+    registry.bind("incident.get", lambda args, run_token: contracts.contract_impl("incident").get_incident(str(args["incident_id"]), run_token))
+    registry.bind("knowledge.search", lambda args, run_token: contracts.contract_impl("knowledge").retrieve(str(args["query"]), list(args.get("knowledge_set_ids") or []), run_token))
+    registry.bind("metric.query", lambda args, run_token: contracts.contract_impl("metric").query_metric(args.get("req") or {}, run_token))
+
+
+__all__ = [
+    "ToolExecutor", "declare_default_tools", "bind_default_tools", "new_public_id",
+]
