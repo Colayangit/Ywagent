@@ -1,14 +1,14 @@
-"""入口：ywprobe [--config PATH] [--check]（03 §10.2 自检）。"""
+﻿"""入口：ywprobe [--config PATH] [--check]（03 §10.2 自检）。"""
 
 from __future__ import annotations
 
 import argparse
 import getpass
-import logging
 import socket
 import sys
 
 from .config import CREDENTIAL_PATH, DEFAULT_CONFIG_PATH, ConfigError, load_config
+from .logging_setup import configure_logging
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -28,13 +28,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ywprobe {__version__}")
         return 0
 
-    logging.basicConfig(level=logging.INFO,
-                        format="%(asctime)s %(levelname)s %(name)s %(message)s")
     try:
         cfg = load_config(args.config)
     except ConfigError as exc:
         print(f"配置错误: {exc}", file=sys.stderr)
         return 2
+    configure_logging(cfg)
 
     from .agent import ProbeAgent  # 延迟导入：--check 不需要 psutil 初始化失败敏感
 
@@ -63,6 +62,11 @@ def _check(agent, cfg) -> int:
     ok = True
     print(f"config: {cfg.platform_base_url} ca={cfg.ca_file or '(系统信任库)'} "
           f"collect={cfg.collect_interval_s}s heartbeat={cfg.heartbeat_interval_s}s")
+    if cfg.log_file:
+        print(f"log: file={cfg.log_file} level={cfg.log_level} "
+              f"max={cfg.log_max_bytes}B backups={cfg.log_backup_count}")
+    else:
+        print(f"log: journald/stdout level={cfg.log_level}")
     if agent.client.token():
         print("credential: 已配置")
     else:

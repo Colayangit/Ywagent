@@ -36,6 +36,30 @@ def _current() -> Any:
 class AssetService:
     """资产登记与映射 Service。"""
 
+    # ------------------------------------------------------------ 只读访问器
+    def list_ids_by_scope(self, session: Any, *, environment: str | None = None,
+                          business: str | None = None) -> list[int]:
+        """按 scope（环境/业务）取启用资产 ID 清单（M3-06 缺席评估覆盖资产）。"""
+        stmt = select(Asset.asset_id).where(Asset.status == "ACTIVE")
+        if environment:
+            stmt = stmt.where(Asset.environment == str(environment))
+        if business:
+            stmt = stmt.where(Asset.business == str(business))
+        return [int(x) for x in session.execute(
+            stmt.order_by(Asset.asset_id)).scalars().all()]
+
+    def filter_active_ids(self, session: Any, asset_ids: list[int]) -> list[int]:
+        """显式资产清单 ∩ ACTIVE（M4-05 风险指标 asset_scope 用）。"""
+        ids = [int(a) for a in asset_ids if int(a) > 0]
+        if not ids:
+            return []
+        rows = session.execute(
+            select(Asset.asset_id)
+            .where(Asset.asset_id.in_(ids), Asset.status == "ACTIVE")
+            .order_by(Asset.asset_id)
+        ).scalars().all()
+        return [int(x) for x in rows]
+
     # ------------------------------------------------------------ 登记
     @transactional()
     def register_asset(

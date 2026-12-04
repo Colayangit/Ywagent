@@ -10,6 +10,8 @@ withDefaults(
     error?: string
     disabled?: boolean
     autocomplete?: string
+    /** 关联 datalist 的 id，用于候选提示（仍可自由输入） */
+    list?: string
   }>(),
   { label: '', type: 'text', placeholder: '', error: '', disabled: false, autocomplete: 'off' },
 )
@@ -26,6 +28,7 @@ withDefaults(
       :placeholder="placeholder"
       :disabled="disabled"
       :autocomplete="autocomplete"
+      :list="list"
     />
     <span v-if="error" class="ui-field__error">{{ error }}</span>
   </label>

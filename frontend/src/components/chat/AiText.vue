@@ -30,7 +30,7 @@ const segments = computed(() => {
     <span v-if="props.streaming" class="cursor" />
     <div v-if="props.citations.length" class="srcs">
       <span v-for="(c, i) in props.citations" :key="i">
-        <i>{{ `[${i + 1}]` }}</i>{{ c.doc_id }} · {{ c.version }}<template v-if="c.page"> · P{{ c.page }}</template><template v-if="c.section"> · {{ c.section }}</template>
+        <i>{{ `[${i + 1}]` }}</i>{{ c.doc_name || c.doc_id }} · {{ c.version }}<template v-if="c.page"> · P{{ c.page }}</template><template v-if="c.section"> · {{ c.section }}</template>
       </span>
     </div>
   </div>

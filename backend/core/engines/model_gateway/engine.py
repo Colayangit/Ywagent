@@ -27,8 +27,9 @@ import hashlib
 import json
 import time
 import uuid
+from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass
-from typing import Any, AsyncIterator, Callable, Iterator
+from typing import Any
 
 from backend.settings import get_settings
 from backend.shared.common.errors import ApiError
@@ -83,6 +84,8 @@ class ResolvedRoute:
     temperature: float | None = None
     route_key: str | None = None
     source: str = "db"  # db | env
+    quota_ref: str | None = None
+    fallback_config_id: int | None = None
 
 
 @dataclass
@@ -178,6 +181,20 @@ class ModelGateway:
                 ).first()
             if row is not None:
                 route, config, provider = row
+                now_mono = time.monotonic()
+                if route.fallback_config_id is not None and \
+                        self._breaker(int(config.config_id)).is_open(now_mono):
+                    fallback = session.execute(
+                        select(ModelConfig, ModelProvider)
+                        .join(ModelProvider, ModelConfig.provider_id == ModelProvider.provider_id)
+                        .where(
+                            ModelConfig.config_id == int(route.fallback_config_id),
+                            ModelConfig.enabled.is_(True),
+                            ModelProvider.enabled.is_(True),
+                        )
+                    ).first()
+                    if fallback is not None:
+                        config, provider = fallback
                 return ResolvedRoute(
                     base_url=provider.base_url,
                     model_name=config.model_name,
@@ -188,6 +205,8 @@ class ModelGateway:
                     temperature=float(config.temperature) if config.temperature is not None else None,
                     route_key=route.route_key,
                     source="db",
+                    quota_ref=route.quota_ref,
+                    fallback_config_id=route.fallback_config_id,
                 )
 
         # 环境变量兜底（部署一条命令可配；见 scripts/seed_model_provider.py）
@@ -202,9 +221,12 @@ class ModelGateway:
                 route_key=route_key,
                 source="env",
             )
-        raise ApiError(ERR_NOT_CONFIGURED, details={
-            "capability": capability, "route_key": route_key, "hint": CONFIG_HINT,
-        })
+        raise ApiError(ERR_NOT_CONFIGURED,
+                       message=f"模型路由未配置：请为能力 {capability} 配置并启用默认路由",
+                       details={
+                           "capability": capability, "route_key": route_key,
+                           "hint": CONFIG_HINT,
+                       })
 
     def _load_api_key(self, session: Any, provider: Any) -> str | None:
         """凭据注入（02 §7.4）：credential.cipher_text 优先，其次 provider.api_key_cipher。"""
@@ -222,8 +244,14 @@ class ModelGateway:
         return None
 
     # ---- 三适配（02 §7.3） ----
-    def chat(self, messages: list[dict], *, route_key: str | None = None, **kw: Any) -> dict:
-        """OpenAI 兼容 POST {base_url}/chat/completions → {content, usage, model}。"""
+    def chat(
+        self, messages: list[dict], *, route_key: str | None = None,
+        usage_ctx: dict[str, Any] | None = None, **kw: Any,
+    ) -> dict:
+        """OpenAI 兼容 POST {base_url}/chat/completions → {content, usage, model}。
+
+        usage_ctx（M4-03）：{user_id, app_ref, api_key_id} 计量归属，不进入上游 payload。
+        """
         route = self.resolve(CAPABILITY_CHAT, route_key)
         started = time.monotonic()
         payload: dict[str, Any] = {"model": route.model_name, "messages": messages}
@@ -237,13 +265,14 @@ class ModelGateway:
         try:
             body = self._post(route, "/chat/completions", payload)
         except ApiError:
-            self._record_usage(route, CAPABILITY_CHAT, None, None, started, True, failed=True)
+            self._record_usage(route, CAPABILITY_CHAT, None, None, started, True,
+                               failed=True, usage_ctx=usage_ctx)
             raise
         usage = body.get("usage") or {}
         latency_ms = self._record_usage(
             route, CAPABILITY_CHAT,
             usage.get("prompt_tokens"), usage.get("completion_tokens"), started,
-            estimated=usage.get("prompt_tokens") is None,
+            estimated=usage.get("prompt_tokens") is None, usage_ctx=usage_ctx,
         )
         choices = body.get("choices") or [{}]
         return {
@@ -256,7 +285,8 @@ class ModelGateway:
         }
 
     def chat_stream(
-        self, messages: list[dict], *, route_key: str | None = None, **kw: Any
+        self, messages: list[dict], *, route_key: str | None = None,
+        usage_ctx: dict[str, Any] | None = None, **kw: Any,
     ) -> Iterator[str]:
         """同端点 stream=true：SSE 增量迭代器（SSE 消费/聚合策略在 agent 王国）。
         全流结束后落一条 usage_log（tokens 缺失按估算）。"""
@@ -296,17 +326,19 @@ class ModelGateway:
                         completion_chars += len(piece)
                         yield piece
         except ApiError:
-            self._record_usage(route, CAPABILITY_CHAT, None, None, started, True, failed=True)
+            self._record_usage(route, CAPABILITY_CHAT, None, None, started, True,
+                               failed=True, usage_ctx=usage_ctx)
             self._breaker_fail(route)
             raise
         except Exception as exc:  # noqa: BLE001 —— 传输层异常统一收口
-            self._record_usage(route, CAPABILITY_CHAT, None, None, started, True, failed=True)
+            self._record_usage(route, CAPABILITY_CHAT, None, None, started, True,
+                               failed=True, usage_ctx=usage_ctx)
             self._breaker_fail(route)
             raise ApiError(ERR_UNAVAILABLE, details={"op": "chat_stream", "reason": str(exc)}) from exc
         self._record_usage(
             route, CAPABILITY_CHAT,
             prompt_est, max(1, completion_chars // _ESTIMATED_CHARS_PER_TOKEN) if completion_chars else 0,
-            started, estimated=True,
+            started, estimated=True, usage_ctx=usage_ctx,
         )
         self._breaker_success(route)
 
@@ -331,15 +363,22 @@ class ModelGateway:
     def rerank(
         self, query: str, documents: list[str], *, route_key: str | None = None, top_n: int | None = None,
     ) -> list[dict]:
-        """Rerank 无 OpenAI 兼容标准：按常见 POST {base_url}/rerank（Cohere/Jina 风格）
-        {model, query, documents, top_n} → results[{index, relevance_score}] 实现。"""
+        """Rerank 无 OpenAI 兼容标准：优先 Cohere/Jina 风格 {base_url}/rerank；
+        上游 404/405 时回退同域百炼/DashScope 原生 rerank 端点（见 _dashscope_rerank_url）。"""
         route = self.resolve(CAPABILITY_RERANK, route_key)
         started = time.monotonic()
-        payload: dict[str, Any] = {"model": route.model_name, "query": query, "documents": documents}
-        if top_n is not None:
-            payload["top_n"] = top_n
         try:
-            body = self._post(route, "/rerank", payload)
+            try:
+                body = self._post(
+                    route, "/rerank",
+                    _rerank_payload("cohere", route.model_name, query, documents, top_n))
+            except ApiError as exc:
+                if exc.code != ERR_UNAVAILABLE or exc.details.get("status") not in (404, 405):
+                    raise
+                body = self._post_absolute(
+                    route, _dashscope_rerank_url(route.base_url),
+                    _rerank_payload("dashscope", route.model_name, query, documents, top_n),
+                    op="rerank-dashscope")
         except ApiError:
             self._record_usage(route, CAPABILITY_RERANK, None, None, started, True, failed=True)
             raise
@@ -348,11 +387,7 @@ class ModelGateway:
             _estimate_tokens(query) + sum(_estimate_tokens(d) for d in documents), None,
             started, estimated=True,
         )
-        results = [
-            {"index": r["index"], "score": r.get("relevance_score", r.get("score")),
-             "document": documents[r["index"]]}
-            for r in body.get("results", [])
-        ]
+        results = _rerank_results(body, documents)
         results.sort(key=lambda r: r["score"], reverse=True)
         return results
 
@@ -391,23 +426,25 @@ class ModelGateway:
         self._breaker(route.config_id).failures = 0
 
     def _post(self, route: ResolvedRoute, path: str, payload: dict) -> dict:
+        return self._post_absolute(
+            route, f"{route.base_url.rstrip('/')}{path}", payload, op=path)
+
+    def _post_absolute(
+        self, route: ResolvedRoute, url: str, payload: dict, *, op: str,
+    ) -> dict:
         self._breaker_check(route)
         client = self._client_factory(route.base_url, "model")
         try:
-            resp = client.post(
-                f"{route.base_url.rstrip('/')}{path}",
-                json=payload,
-                headers=self._headers(route),
-            )
+            resp = client.post(url, json=payload, headers=self._headers(route))
             if resp.status_code >= 300:
                 self._breaker_fail(route)
-                _raise_unavailable(path, resp.status_code)
+                _raise_unavailable(op, resp.status_code)
             body = resp.json()
         except ApiError:
             raise
         except Exception as exc:  # noqa: BLE001
             self._breaker_fail(route)
-            raise ApiError(ERR_UNAVAILABLE, details={"op": path, "reason": str(exc)}) from exc
+            raise ApiError(ERR_UNAVAILABLE, details={"op": op, "reason": str(exc)}) from exc
         self._breaker_success(route)
         return body
 
@@ -416,10 +453,12 @@ class ModelGateway:
         self, route: ResolvedRoute, capability: str,
         prompt_tokens: int | None, completion_tokens: int | None,
         started: float, estimated: bool, failed: bool = False,
+        usage_ctx: dict[str, Any] | None = None,
     ) -> int:
         from backend.core.engines.model_gateway.models import UsageLog
         from backend.shared.common.timeutil import utcnow
 
+        ctx = dict(usage_ctx or {})
         latency_ms = int((time.monotonic() - started) * 1000)
         try:
             with self._session() as session, session.begin():
@@ -431,6 +470,9 @@ class ModelGateway:
                     latency_ms=latency_ms,
                     estimated=estimated,
                     request_id=request_id_var.get() or None,
+                    user_id=ctx.get("user_id"),
+                    app_ref=ctx.get("app_ref"),
+                    api_key_id=ctx.get("api_key_id"),
                     created_at=utcnow(),
                     created_by="system",
                 ))
@@ -442,11 +484,61 @@ class ModelGateway:
 
 
 def _raise_unavailable(op: str, status: int) -> None:
-    raise ApiError(ERR_UNAVAILABLE, details={"op": op, "status": status})
+    raise ApiError(ERR_UNAVAILABLE,
+                   message=f"模型网关不可用（{op} 返回 HTTP {status}）",
+                   details={"op": op, "status": status})
 
 
 def _estimate_tokens(text: str) -> int:
     return max(1, len(text) // _ESTIMATED_CHARS_PER_TOKEN)
+
+
+# ---- Rerank 双风格适配（OpenAI 兼容 MaaS 常见差异） ----
+_DASHSCOPE_RERANK_PATH = "/api/v1/services/rerank/text-rerank/text-rerank"
+
+
+def _dashscope_rerank_url(base_url: str) -> str:
+    """由 base_url 的 scheme+host 推导百炼/DashScope 原生 rerank 端点。
+
+    OpenAI 兼容代理（如 maas.*）通常不实现 /rerank，但同一域名下保留原生路径。
+    """
+    from urllib.parse import urlsplit, urlunsplit
+
+    parts = urlsplit(base_url)
+    return urlunsplit((parts.scheme, parts.netloc, _DASHSCOPE_RERANK_PATH, "", ""))
+
+
+def _rerank_payload(
+    style: str, model: str, query: str, documents: list[str], top_n: int | None,
+) -> dict[str, Any]:
+    if style == "dashscope":
+        payload: dict[str, Any] = {
+            "model": model,
+            "input": {"query": query, "documents": documents},
+            "parameters": {"return_documents": False},
+        }
+        if top_n is not None:
+            payload["parameters"]["top_n"] = int(top_n)
+        return payload
+    payload = {"model": model, "query": query, "documents": documents}
+    if top_n is not None:
+        payload["top_n"] = int(top_n)
+    return payload
+
+
+def _rerank_results(body: dict, documents: list[str]) -> list[dict]:
+    raw = body.get("results")
+    if raw is None:  # DashScope 原生：output.results
+        raw = (body.get("output") or {}).get("results") or []
+    return [
+        {
+            "index": int(item["index"]),
+            "score": item.get("relevance_score", item.get("score")),
+            "document": documents[int(item["index"])],
+        }
+        for item in raw
+        if 0 <= int(item["index"]) < len(documents)
+    ]
 
 
 # ---- 异步门面（agent 王国经 shared/contracts.ModelContract.async_gateway 获取） ----
@@ -472,7 +564,10 @@ class AsyncModelGateway(ModelGateway):
         """shared/contracts.ModelContract 入口：返回自身（进程内实现，拆服务换 HTTP）。"""
         return self
 
-    async def chat(self, messages: list[dict], *, route_key: str | None = None, **kw: Any) -> dict:
+    async def chat(
+        self, messages: list[dict], *, route_key: str | None = None,
+        usage_ctx: dict[str, Any] | None = None, **kw: Any,
+    ) -> dict:
         route = self.resolve(CAPABILITY_CHAT, route_key)
         started = time.monotonic()
         payload: dict[str, Any] = {"model": route.model_name, "messages": messages}
@@ -493,17 +588,19 @@ class AsyncModelGateway(ModelGateway):
                 _raise_unavailable("chat", resp.status_code)
             body = resp.json()
         except ApiError:
-            self._record_usage(route, CAPABILITY_CHAT, None, None, started, True, failed=True)
+            self._record_usage(route, CAPABILITY_CHAT, None, None, started, True,
+                               failed=True, usage_ctx=usage_ctx)
             raise
         except Exception as exc:  # noqa: BLE001
-            self._record_usage(route, CAPABILITY_CHAT, None, None, started, True, failed=True)
+            self._record_usage(route, CAPABILITY_CHAT, None, None, started, True,
+                               failed=True, usage_ctx=usage_ctx)
             self._breaker_fail(route)
             raise ApiError(ERR_UNAVAILABLE, details={"op": "chat", "reason": str(exc)}) from exc
         usage = body.get("usage") or {}
         latency_ms = self._record_usage(
             route, CAPABILITY_CHAT,
             usage.get("prompt_tokens"), usage.get("completion_tokens"), started,
-            estimated=usage.get("prompt_tokens") is None,
+            estimated=usage.get("prompt_tokens") is None, usage_ctx=usage_ctx,
         )
         choices = body.get("choices") or [{}]
         return {
@@ -516,7 +613,8 @@ class AsyncModelGateway(ModelGateway):
         }
 
     async def chat_stream(
-        self, messages: list[dict], *, route_key: str | None = None, **kw: Any
+        self, messages: list[dict], *, route_key: str | None = None,
+        usage_ctx: dict[str, Any] | None = None, **kw: Any,
     ) -> AsyncIterator[str]:
         route = self.resolve(CAPABILITY_CHAT, route_key)
         started = time.monotonic()
@@ -545,17 +643,19 @@ class AsyncModelGateway(ModelGateway):
                         completion_chars += len(piece)
                         yield piece
         except ApiError:
-            self._record_usage(route, CAPABILITY_CHAT, None, None, started, True, failed=True)
+            self._record_usage(route, CAPABILITY_CHAT, None, None, started, True,
+                               failed=True, usage_ctx=usage_ctx)
             raise
         except Exception as exc:  # noqa: BLE001
-            self._record_usage(route, CAPABILITY_CHAT, None, None, started, True, failed=True)
+            self._record_usage(route, CAPABILITY_CHAT, None, None, started, True,
+                               failed=True, usage_ctx=usage_ctx)
             self._breaker_fail(route)
             raise ApiError(ERR_UNAVAILABLE, details={"op": "chat_stream", "reason": str(exc)}) from exc
         self._record_usage(
             route, CAPABILITY_CHAT,
             _estimate_tokens(json.dumps(messages, ensure_ascii=False)),
             max(1, completion_chars // _ESTIMATED_CHARS_PER_TOKEN) if completion_chars else 0,
-            started, estimated=True,
+            started, estimated=True, usage_ctx=usage_ctx,
         )
         self._breaker_success(route)
 
@@ -595,18 +695,28 @@ class AsyncModelGateway(ModelGateway):
         route = self.resolve(CAPABILITY_RERANK, route_key)
         started = time.monotonic()
         self._breaker_check(route)
-        payload: dict[str, Any] = {"model": route.model_name, "query": query, "documents": documents}
-        if top_n is not None:
-            payload["top_n"] = top_n
         client = self._async_client_factory(route.base_url, "model")
-        try:
-            resp = await client.post(
-                f"{route.base_url.rstrip('/')}/rerank", json=payload, headers=self._headers(route),
-            )
+
+        async def _call(url: str, payload: dict, op: str) -> dict:
+            resp = await client.post(url, json=payload, headers=self._headers(route))
             if resp.status_code >= 300:
                 self._breaker_fail(route)
-                _raise_unavailable("rerank", resp.status_code)
-            body = resp.json()
+                _raise_unavailable(op, resp.status_code)
+            return resp.json()
+
+        try:
+            try:
+                body = await _call(
+                    f"{route.base_url.rstrip('/')}/rerank",
+                    _rerank_payload("cohere", route.model_name, query, documents, top_n),
+                    "rerank")
+            except ApiError as exc:
+                if exc.code != ERR_UNAVAILABLE or exc.details.get("status") not in (404, 405):
+                    raise
+                body = await _call(
+                    _dashscope_rerank_url(route.base_url),
+                    _rerank_payload("dashscope", route.model_name, query, documents, top_n),
+                    "rerank-dashscope")
         except ApiError:
             self._record_usage(route, CAPABILITY_RERANK, None, None, started, True, failed=True)
             raise
@@ -619,11 +729,7 @@ class AsyncModelGateway(ModelGateway):
             _estimate_tokens(query) + sum(_estimate_tokens(d) for d in documents), None,
             started, estimated=True,
         )
-        results = [
-            {"index": r["index"], "score": r.get("relevance_score", r.get("score")),
-             "document": documents[r["index"]]}
-            for r in body.get("results", [])
-        ]
+        results = _rerank_results(body, documents)
         results.sort(key=lambda r: r["score"], reverse=True)
         return results
 

@@ -1,0 +1,52 @@
+"""DataSourceContract 的 core 实现（M2-AG-06 / 02 §3.4）。
+
+- 只接收 run_token；函数权限 `tool:datasource:query`。
+- 数据范围（AC-02）：存在显式 DATASOURCE 授权时，模板所属数据源必须在集合内。
+- 只读：仅执行已启用模板（管理员预置参数化 SELECT），不接受自由 SQL。
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from backend.core.modules.authorization.service import AuthorizationService
+from backend.core.modules.datasource.service import DataSourceService
+from backend.shared.common.errors import ApiError
+from backend.shared.persistence.base import current_session, transactional
+
+
+class DataSourceContractAdapter:
+    """DataSourceContract Protocol 的进程内实现（工具 datasource.sql_template）。"""
+
+    def __init__(self, service: type[DataSourceService] = DataSourceService) -> None:
+        self._service = service
+
+    def run_template(
+        self, template_code: str, params: dict[str, Any], run_token: str,
+    ) -> dict[str, Any]:
+        ctx = AuthorizationService().resolve_auth_context(run_token)
+        if "tool:datasource:query" not in ctx.permission_codes:
+            raise ApiError("AUTH-1403", details={"required": ["tool:datasource:query"]})
+        code = str(template_code or "").strip()
+        if not code:
+            raise ApiError("COMMON-0422", details={"field": "template_code"})
+
+        @transactional()
+        def _run() -> dict:
+            session = current_session()
+            assert session is not None
+            template = self._service.get_template(session, code)
+            scope = AuthorizationService.explicit_resource_scope(
+                session, ctx.user_id, "DATASOURCE")
+            if scope is not None and int(template.datasource_id) not in scope:
+                raise ApiError("AUTH-1403", details={
+                    "reason": "datasource_scope",
+                    "datasource_id": int(template.datasource_id),
+                })
+            return self._service.run_template(
+                session, code, params or {}, actor=f"agent:{ctx.user_id}")
+
+        return _run()
+
+
+__all__ = ["DataSourceContractAdapter"]

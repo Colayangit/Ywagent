@@ -186,7 +186,8 @@ class KnowledgeSearchService:
             "citations": [
                 {"doc_id": c.doc_id, "doc_name": c.doc_name, "version": c.version,
                  "chunk_seq": c.chunk_seq, "section_path": c.section_path,
-                 "snippet": c.snippet, "document_version_id": c.document_version_id}
+                 "snippet": c.snippet, "document_version_id": c.document_version_id,
+                 "chunk_id": c.chunk_id}
                 for c in result.citations[:top_k]
             ],
             "degraded": result.degraded,

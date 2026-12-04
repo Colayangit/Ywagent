@@ -25,7 +25,14 @@ class Config:
     buffer_max_bytes: int = 500 * 1024 * 1024
     metrics: dict = field(default_factory=dict)   # 采集项与阈值（cpu/mem/disk/...）
     log_keywords: list[str] = field(default_factory=list)  # 可选日志关键字
+    log_file: str | None = None      # 探针运行日志文件；None = 仅 stdout（systemd → journald）
+    log_level: str = "INFO"          # DEBUG/INFO/WARNING/ERROR/CRITICAL
+    log_max_bytes: int = 10 * 1024 * 1024   # 单文件上限，超过即轮转
+    log_backup_count: int = 5        # 保留历史文件数
     raw: dict = field(default_factory=dict)
+
+
+_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 
 
 def load_config(path: str = DEFAULT_CONFIG_PATH) -> Config:
@@ -46,6 +53,17 @@ def load_config(path: str = DEFAULT_CONFIG_PATH) -> Config:
     interval = int(data.get("collect_interval_s", 30))
     if interval <= 0:
         raise ConfigError("collect_interval_s 必须 > 0")
+    log_level = str(data.get("log_level", "INFO")).upper()
+    if log_level not in _LOG_LEVELS:
+        raise ConfigError(f"log_level 不合法: {log_level}（可选 {sorted(_LOG_LEVELS)}）")
+    log_file = data.get("log_file")
+    log_file = str(log_file) if log_file else None
+    log_max_bytes = int(data.get("log_max_bytes", 10 * 1024 * 1024))
+    log_backup_count = int(data.get("log_backup_count", 5))
+    if log_max_bytes <= 0:
+        raise ConfigError("log_max_bytes 必须 > 0")
+    if log_backup_count < 1:
+        raise ConfigError("log_backup_count 必须 >= 1")
     cfg = Config(
         platform_base_url=base.rstrip("/"),
         ca_file=ca,
@@ -55,6 +73,10 @@ def load_config(path: str = DEFAULT_CONFIG_PATH) -> Config:
         buffer_max_bytes=int(data.get("buffer_max_bytes", 500 * 1024 * 1024)),
         metrics=dict(data.get("metrics") or {}),
         log_keywords=[str(k) for k in (data.get("log_keywords") or [])],
+        log_file=log_file,
+        log_level=log_level,
+        log_max_bytes=log_max_bytes,
+        log_backup_count=log_backup_count,
         raw=data,
     )
     return cfg

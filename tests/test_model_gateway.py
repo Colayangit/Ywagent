@@ -75,24 +75,31 @@ def seeded(sessionmaker_, stub_settings):
                               capability="EMBEDDING", enabled=True,
                               created_at=now, created_by="pytest-m0mg",
                               updated_at=now, updated_by="pytest-m0mg")
-        s.add_all([chat_cfg, emb_cfg])
+        rr_cfg = ModelConfig(provider_id=provider.provider_id, model_name="TESTMG-rerank-model",
+                             capability="RERANK", enabled=True,
+                             created_at=now, created_by="pytest-m0mg",
+                             updated_at=now, updated_by="pytest-m0mg")
+        s.add_all([chat_cfg, emb_cfg, rr_cfg])
         s.flush()
         s.add_all([
             ModelRoute(capability="CHAT", route_key=None, config_id=chat_cfg.config_id,
-                       priority=100, enabled=True, created_at=now, created_by="pytest-m0mg",
+                       priority=1000, enabled=True, created_at=now, created_by="pytest-m0mg",
                        updated_at=now, updated_by="pytest-m0mg"),
             ModelRoute(capability="CHAT", route_key=None, config_id=emb_cfg.config_id,  # 低优默认路由
-                       priority=50, enabled=True, created_at=now, created_by="pytest-m0mg",
+                       priority=500, enabled=True, created_at=now, created_by="pytest-m0mg",
                        updated_at=now, updated_by="pytest-m0mg"),
             ModelRoute(capability="CHAT", route_key="assistant", config_id=chat_cfg.config_id,
                        priority=10, enabled=True, created_at=now, created_by="pytest-m0mg",
                        updated_at=now, updated_by="pytest-m0mg"),
             ModelRoute(capability="EMBEDDING", route_key=None, config_id=emb_cfg.config_id,
-                       priority=100, enabled=True, created_at=now, created_by="pytest-m0mg",
+                       priority=1000, enabled=True, created_at=now, created_by="pytest-m0mg",
+                       updated_at=now, updated_by="pytest-m0mg"),
+            ModelRoute(capability="RERANK", route_key=None, config_id=rr_cfg.config_id,
+                       priority=1000, enabled=True, created_at=now, created_by="pytest-m0mg",
                        updated_at=now, updated_by="pytest-m0mg"),
         ])
     return {"provider_id": provider.provider_id, "chat_cfg": chat_cfg.config_id,
-            "emb_cfg": emb_cfg.config_id}
+            "emb_cfg": emb_cfg.config_id, "rerank_cfg": rr_cfg.config_id}
 
 
 def _gw(sessionmaker_, stub_settings, handler, async_=False):
@@ -129,7 +136,7 @@ def _usage_rows(sessionmaker_, config_id):
 def test_resolve_priority_and_route_key(sessionmaker_, seeded, stub_settings):
     gw = _gw(sessionmaker_, stub_settings, lambda r: httpx.Response(200, json=_ok_chat_body()))
     route = gw.resolve("CHAT", None)
-    assert route.config_id == seeded["chat_cfg"]          # priority 100 > 50
+    assert route.config_id == seeded["chat_cfg"]          # priority 1000 > 500
     assert route.source == "db"
     assert route.model_name == "TESTMG-chat-model"
     exact = gw.resolve("CHAT", "assistant")               # 精确 route_key 优先于平台默认
@@ -139,8 +146,9 @@ def test_resolve_priority_and_route_key(sessionmaker_, seeded, stub_settings):
 
 def test_resolve_not_configured_model_1003(sessionmaker_, stub_settings):
     gw = _gw(sessionmaker_, stub_settings, lambda r: httpx.Response(200, json={}))
+    # 用库内不存在的 capability 隔离真实配置（resolve 仅做字符串匹配）
     with pytest.raises(ApiError) as ei:
-        gw.resolve("RERANK", None)
+        gw.resolve("TESTMG-NOCAP", None)
     assert ei.value.code == ERR_NOT_CONFIGURED
     assert "OPS_LLM_BASE_URL" in json.dumps(ei.value.details, ensure_ascii=False)
 
@@ -150,7 +158,8 @@ def test_resolve_env_fallback(sessionmaker_, seeded, stub_settings):
     stub_settings.llm_model = "env-model"
     stub_settings.llm_api_key = "sk-env"
     gw = _gw(sessionmaker_, stub_settings, lambda r: httpx.Response(200, json=_ok_chat_body()))
-    route = gw.resolve("RERANK", None)  # DB 无 RERANK 路由 → env 兜底
+    # 库内无该 capability 的路由 → env 兜底（不依赖真实配置）
+    route = gw.resolve("TESTMG-NOCAP", None)
     assert route.source == "env"
     assert route.model_name == "env-model"
 
@@ -268,6 +277,56 @@ def test_async_chat_and_embed(sessionmaker_, seeded, stub_settings):
     assert chat["content"] == "pong"
     assert len(pieces) >= 0 and emb == [[1.0]]
     assert _usage_rows(sessionmaker_, seeded["chat_cfg"])  # async 面同样落计量
+
+
+# ---- Rerank 双风格：Cohere 风格 404 → DashScope 原生回退 ----------------------
+def test_rerank_falls_back_to_dashscope_native(sessionmaker_, seeded, stub_settings):
+    calls: list[tuple[str, dict]] = []
+    mode = {"error": False}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((str(request.url), json.loads(request.content)))
+        if request.url.path.endswith("/rerank") and "/services/" not in request.url.path:
+            return httpx.Response(404 if not mode["error"] else 500)
+        return httpx.Response(200, json={"output": {"results": [
+            {"index": 1, "relevance_score": 0.9},
+            {"index": 0, "relevance_score": 0.1},
+        ]}})
+
+    gw = _gw(sessionmaker_, stub_settings, handler)
+    out = gw.rerank("温度", ["a", "b"], top_n=2)
+    assert [r["index"] for r in out] == [1, 0]           # 按分数降序
+    assert out[0]["document"] == "b" and out[0]["score"] == 0.9
+    assert len(calls) == 2
+    assert calls[1][0].endswith("/api/v1/services/rerank/text-rerank/text-rerank")
+    assert calls[1][1]["input"] == {"query": "温度", "documents": ["a", "b"]}
+    assert calls[1][1]["parameters"] == {"return_documents": False, "top_n": 2}
+    assert _usage_rows(sessionmaker_, seeded["rerank_cfg"])
+
+    # 非 404/405 不触发回退，直接 MODEL-1001
+    mode["error"] = True
+    calls.clear()
+    with pytest.raises(ApiError) as err:
+        gw.rerank("温度", ["a", "b"])
+    assert err.value.code == ERR_UNAVAILABLE
+    assert len(calls) == 1
+
+
+def test_async_rerank_falls_back_to_dashscope_native(sessionmaker_, seeded, stub_settings):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/rerank") and "/services/" not in request.url.path:
+            return httpx.Response(405)                    # 方法不允许也回退
+        return httpx.Response(200, json={"results": [
+            {"index": 0, "relevance_score": 0.7},
+        ]})
+
+    gw: AsyncModelGateway = _gw(sessionmaker_, stub_settings, handler, async_=True)
+
+    async def run():
+        return await gw.rerank("温度", ["a", "b"])
+
+    out = asyncio.run(run())
+    assert out == [{"index": 0, "score": 0.7, "document": "a"}]
 
 
 # ---- api_key 密文不落明文 -------------------------------------------------------

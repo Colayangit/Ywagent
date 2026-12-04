@@ -1,6 +1,7 @@
 <script setup lang="ts">
 /* 事实卡：左侧 2px 强调色竖线 + 两列键值扁平分区 */
 import type { FactCard } from '@/api/types'
+import { INCIDENT_STATUS_LABELS, SEVERITY_LABELS, labelOf } from '@/utils/labels'
 
 const props = defineProps<{ card: FactCard }>()
 const sevTone = (s?: string) =>
@@ -16,8 +17,8 @@ const sevTone = (s?: string) =>
         <dt>事件编号</dt><dd><span class="mono">{{ props.card.incident.biz_no }}</span></dd>
         <dt>标题</dt><dd>{{ props.card.incident.title ?? '—' }}</dd>
         <dt>严重度</dt>
-        <dd><span class="dot" :class="sevTone(props.card.incident.severity)" /><span :class="`txt-${sevTone(props.card.incident.severity)}`">{{ props.card.incident.severity }}</span></dd>
-        <dt>状态</dt><dd><span class="dot warn" />{{ props.card.incident.status }}</dd>
+        <dd><span class="dot" :class="sevTone(props.card.incident.severity)" /><span :class="`txt-${sevTone(props.card.incident.severity)}`">{{ labelOf(SEVERITY_LABELS, props.card.incident.severity) }}</span></dd>
+        <dt>状态</dt><dd><span class="dot warn" />{{ labelOf(INCIDENT_STATUS_LABELS, props.card.incident.status) }}</dd>
         <dt>资产</dt><dd><span class="mono">{{ props.card.incident.asset }}</span></dd>
       </dl>
     </div>

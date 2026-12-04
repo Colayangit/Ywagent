@@ -10,9 +10,10 @@ const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
 
-const username = ref('demo')
-const password = ref('demo1234')
+const username = ref('admin')
+const password = ref('CHANGE_ME_ADMIN_PASSWORD')
 const error = ref('')
+const useMock = (import.meta.env.VITE_USE_MOCK ?? 'false').toLowerCase() === 'true'
 
 async function submit(): Promise<void> {
   error.value = ''
@@ -51,7 +52,7 @@ async function submit(): Promise<void> {
       <BaseButton type="primary" block :loading="auth.loading" native-type="submit">
         登录
       </BaseButton>
-      <p class="hint">当前为前端演示模式（VITE_USE_MOCK），账号密码任意非空即可进入。</p>
+      <p class="hint">{{ useMock ? '当前为前端演示模式，账号密码任意非空即可进入' : '使用平台账号登录，权限由后端实时校验' }}</p>
     </form>
   </div>
 </template>

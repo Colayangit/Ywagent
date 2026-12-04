@@ -5,6 +5,7 @@ import AppIcon from '@/components/icons/AppIcon.vue'
 import TopologySvg from '@/components/detail/TopologySvg.vue'
 import { useSessionStore } from '@/stores/session'
 import { useIncidentStore } from '@/stores/incident'
+import { EVIDENCE_STATE_LABELS, TICKET_STATUS_LABELS, labelOf } from '@/utils/labels'
 
 const emit = defineEmits<{ collapse: [] }>()
 const session = useSessionStore()
@@ -19,8 +20,15 @@ const fact = computed(() => {
 const rca = computed(() => incident.current?.rca ?? null)
 const items = computed(() => rca.value?.items ?? [])
 const topo = computed(() => incident.current?.topology ?? null)
-const sevTone = (s: string) =>
-  s === 'critical' || s === 'high' ? 'sev' : s === 'warning' || s === 'recovering' ? 'warn' : s === 'ok' || s === 'recovered' ? 'ok' : 'na'
+// 结论维度 tone：CONFIRMED/MANUAL_REQUIRED 需关注，SUSPECTED 待复判，NORMAL 正常，INSUFFICIENT 未知
+const conclusionTone = (c?: string | null) => {
+  const k = (c ?? '').toLowerCase()
+  if (k === 'confirmed') return 'sev'
+  if (k === 'manual_required') return 'warn'
+  if (k === 'suspected') return 'warn'
+  if (k === 'normal') return 'ok'
+  return 'na'
+}
 </script>
 
 <template>
@@ -39,14 +47,14 @@ const sevTone = (s: string) =>
         <div class="rc">
           <h4>根因结论</h4>
           <div class="verdict">
-            <span class="vline"><span class="dot" :class="sevTone(fact?.root_cause_status.verdict ?? 'na')" />{{ fact?.root_cause_status.verdict ?? rca?.verdict ?? '—' }}</span>
-            <span class="vsub">证据等级 {{ fact?.root_cause_status.evidence_level ?? '—' }} · 待补采后复判</span>
+            <span class="vline"><span class="dot" :class="conclusionTone(fact?.root_cause_status.conclusion)" />{{ fact?.root_cause_status.conclusion ?? rca?.verdict ?? '—' }}</span>
+            <span class="vsub">证据完整度 {{ fact?.root_cause_status.evidence_completeness ?? '—' }} · 待补采后复判</span>
           </div>
         </div>
         <div class="rc">
           <h4>证据支持 / 缺失</h4>
           <div v-for="(it, i) in items" :key="i" class="ev-li">
-            <span class="st" :class="{ miss: it.state === 'MISSING' }">{{ it.state }}</span>
+            <span class="st" :class="{ miss: it.state === 'MISSING' }">{{ labelOf(EVIDENCE_STATE_LABELS, it.state) }}</span>
             <span class="nm">{{ it.name }}</span>
             <span class="d">{{ it.meta }}</span>
           </div>
@@ -71,7 +79,7 @@ const sevTone = (s: string) =>
         <div class="rc">
           <h4>证据清单</h4>
           <div v-for="(it, i) in items" :key="i" class="ev-li">
-            <span class="st" :class="{ miss: it.state === 'MISSING' }">{{ it.state }}</span>
+            <span class="st" :class="{ miss: it.state === 'MISSING' }">{{ labelOf(EVIDENCE_STATE_LABELS, it.state) }}</span>
             <span class="nm">{{ it.name }}</span>
             <span class="d">{{ it.meta }}</span>
           </div>
@@ -79,7 +87,7 @@ const sevTone = (s: string) =>
         <div class="rc" v-if="fact">
           <h4>关联工单</h4>
           <div v-for="t in fact.tickets" :key="t.no" class="ev-li">
-            <span class="st mono">{{ t.status }}</span>
+            <span class="st mono">{{ labelOf(TICKET_STATUS_LABELS, t.status) }}</span>
             <span class="nm mono">{{ t.no }}</span>
           </div>
         </div>

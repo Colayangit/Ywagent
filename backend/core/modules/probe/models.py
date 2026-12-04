@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Integer, JSON, LargeBinary, String, Text
+from sqlalchemy import JSON, BigInteger, Integer, LargeBinary, String
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from backend.shared.common.timeutil import utcnow
@@ -108,7 +108,13 @@ class ProbeUpgradeHistory(ProbeBase):
     probe_id: Mapped[int] = mapped_column(BigInteger)
     from_version: Mapped[str | None] = mapped_column(String(64))
     to_version: Mapped[str | None] = mapped_column(String(64))
+    # M4-01：UPGRADE/ROLLBACK；审批与操作者留痕
+    action: Mapped[str] = mapped_column(String(16), default="UPGRADE")
+    operator: Mapped[str] = mapped_column(String(128), default="system")
+    approval_id: Mapped[int | None] = mapped_column(BigInteger)
     result: Mapped[str | None] = mapped_column(String(32))          # SUCCEEDED/FAILED_ROLLBACK
+    # 两阶段：PENDING（已下发）→ SUCCEEDED/FAILED_ROLLBACK（探针回调）
+    status: Mapped[str] = mapped_column(String(16), default="PENDING")
     detail_json: Mapped[dict | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
     created_by: Mapped[str] = mapped_column(default="system")

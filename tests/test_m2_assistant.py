@@ -220,7 +220,8 @@ def _setup_doc(env, collection, ks_name: str, *, content: str = common.MD_DOC) -
     return int(ks_id)
 
 
-def _publish_config(env, ks_ids: list[int], routes: dict | None = None) -> dict:
+def _publish_config(env, ks_ids: list[int], routes: dict | None = None,
+                    prompt_ref: str | None = None) -> dict:
     """经 Service 保存草稿 + 发布（操作者 pytest-m2ac 便于清理）。"""
     from backend.core.modules.assistant.service import AssistantService
     from backend.shared.persistence.base import current_session, transactional
@@ -232,20 +233,27 @@ def _publish_config(env, ks_ids: list[int], routes: dict | None = None) -> dict:
         cfg = svc.save_draft(
             name=f"TESTASST-cfg-{uuid.uuid4().hex[:8]}",
             capability_routes=routes or {}, knowledge_set_ids=ks_ids,
-            tool_enabled={}, operator=common.CREATOR)
+            tool_enabled={}, prompt_template_ref=prompt_ref, operator=common.CREATOR)
         return svc.publish(int(cfg["config_id"]), operator=common.CREATOR)
 
     _ = current_session
     return _run()
 
 
-def test_retrieval_binding_qa_citation_hit(harness, collection) -> None:
-    """上传→管道 PUBLISHED→QA 对话引用命中；embedding 未配置向量通道 degraded 标注。"""
+def test_retrieval_binding_qa_citation_hit(harness, collection, monkeypatch) -> None:
+    """上传→管道 PUBLISHED→QA 对话引用命中；embedding 不可用时向量通道 degraded 标注。"""
     from backend.core.modules.assistant.service import (
         RetrievalPort,
         assistant_config_contract_impl,
     )
     from backend.shared import contracts
+
+    # 显式模拟"embedding 不可用"（真实环境已配置模型路由，不能再依赖缺省配置）
+    def _embed_unavailable():
+        raise RuntimeError("embedding disabled for test")
+
+    monkeypatch.setattr(
+        "backend.core.modules.knowledge.pipeline.resolve_embed_route", _embed_unavailable)
 
     ks_id = _setup_doc(harness, collection, "TESTASST-set-bind")
     uid, jti = common.make_user(harness.engine, "TESTASST-u1", common.CHAT_PERMS)
@@ -275,14 +283,103 @@ def test_retrieval_binding_qa_citation_hit(harness, collection) -> None:
     evs = harness.pull_events(sess, token)
     names = [e["event"] for e in evs]
     assert "citations.ready" in names
-    cited = [e for e in evs if e["event"] == "citations.ready"][0]
+    cited = next(e for e in evs if e["event"] == "citations.ready")
     assert cited["data"]["citations"][0]["doc_name"] == "manual"
-    started = [e for e in evs if e["event"] == "run.started"][0]
+    started = next(e for e in evs if e["event"] == "run.started")
     assert started["data"]["release_record_id"] == cfg["release"]["public_id"]
     assert harness.model.calls == 1
     detail = harness.api.get(f"/api/v1/runs/{run_id}", headers={"Authorization": f"Bearer {token}"})
     assert detail.status_code == 200
     assert detail.json()["data"]["citations"][0]["doc_name"] == "manual"
+
+
+def test_prompt_template_snapshot_and_run_binding(harness) -> None:
+    """AC-01：版本化提示模板随发布快照冻结，run 启动装载；旧快照不可变。"""
+    from backend.core.engines.model_gateway.models import PromptVersion
+    from backend.core.modules.assistant.service import assistant_config_contract_impl
+    from backend.shared import contracts
+    from backend.shared.common.timeutil import utcnow
+    from backend.shared.persistence.base import current_session, transactional
+
+    name = f"TESTASST-prompt-{uuid.uuid4().hex[:8]}"
+
+    @transactional()
+    def _mk(version: int, text: str) -> int:
+        session = current_session()
+        assert session is not None
+        row = PromptVersion(
+            name=name, version=version, template=text, enabled=True,
+            created_at=utcnow(), created_by=common.CREATOR,
+            updated_at=utcnow(), updated_by=common.CREATOR,
+        )
+        session.add(row)
+        session.flush()
+        return int(row.prompt_id)
+
+    _mk(1, f"TESTASST-PROMPT-V1:{name} 先给事实与引用。")
+    _publish_config(harness, [], prompt_ref=f"{name}:1")
+    contracts.bind_assistant_config(assistant_config_contract_impl)
+    active = contracts.resolve_assistant_config()
+    assert active["prompt_template"].startswith(f"TESTASST-PROMPT-V1:{name}")
+    assert active["prompt_version"] == {"name": name, "version": 1}
+
+    uid, jti = common.make_user(harness.engine, "TESTASST-u4", common.CHAT_PERMS)
+    token = common.mint_token(uid, jti)
+    sess = harness.make_session(uid)
+    resp = harness.send(sess, token, {
+        "message": "生成一段处理建议", "capability": "GENERATION",
+        "client_message_id": f"cm-{uuid.uuid4().hex[:12]}",
+    })
+    assert resp.status_code == 202, resp.text
+    assert harness.wait_terminal(resp.json()["run_id"]) == "SUCCEEDED"
+    system = harness.model.messages[-1][0]
+    assert system["role"] == "system"
+    assert f"TESTASST-PROMPT-V1:{name}" in system["content"]
+
+    # 发布 v2（name 形式取最高启用版本）→ 新请求用 v2；旧快照仍为 v1
+    _mk(2, f"TESTASST-PROMPT-V2:{name} 先给事实与引用。")
+    _publish_config(harness, [], prompt_ref=name)
+    contracts.bind_assistant_config(assistant_config_contract_impl)
+    assert contracts.resolve_assistant_config()["prompt_version"]["version"] == 2
+
+    resp2 = harness.send(sess, token, {
+        "message": "再生成一段", "capability": "GENERATION",
+        "client_message_id": f"cm-{uuid.uuid4().hex[:12]}",
+    })
+    assert resp2.status_code == 202, resp2.text
+    assert harness.wait_terminal(resp2.json()["run_id"]) == "SUCCEEDED"
+    assert f"TESTASST-PROMPT-V2:{name}" in harness.model.messages[-1][0]["content"]
+
+    with harness.sm() as session:
+        snaps = session.execute(text(
+            "SELECT snapshot_json FROM release_record WHERE object_type = 'ASSISTANT'"
+            " AND snapshot_json::text LIKE :pat"), {"pat": f"%{name}%"}
+        ).scalars().all()
+    templates = {
+        (s.get("prompt_template") or "") for s in snaps
+        if isinstance(s, dict) and s.get("prompt_template_ref")
+    }
+    assert any(t.startswith("TESTASST-PROMPT-V1:") for t in templates)
+    assert any(t.startswith("TESTASST-PROMPT-V2:") for t in templates)
+
+    # 引用不存在的模板 → 发布被拒（COMMON-0422）
+    from backend.core.modules.assistant.service import AssistantService
+    from backend.shared.common.errors import ApiError
+    from backend.shared.persistence.base import transactional as _tx
+
+    @_tx()
+    def _bad_publish() -> None:
+        svc = AssistantService()
+        cfg = svc.save_draft(
+            name=f"TESTASST-cfg-{uuid.uuid4().hex[:8]}", capability_routes={},
+            knowledge_set_ids=[], tool_enabled={},
+            prompt_template_ref=f"{name}:99", operator=common.CREATOR)
+        svc.publish(int(cfg["config_id"]), operator=common.CREATOR)
+
+    with pytest.raises(ApiError) as ei:
+        _bad_publish()
+    assert ei.value.code == "COMMON-0422"
+    assert ei.value.details.get("reason") == "prompt_template_not_found"
 
 
 def test_data_scope_grant_filter(harness, collection, _cleanup) -> None:

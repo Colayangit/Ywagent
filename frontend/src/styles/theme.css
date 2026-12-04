@@ -3,21 +3,24 @@
    ============================================================ */
 :root {
   /* 中性面 */
-  --bg: #101216;
-  --panel: #171a20;
-  --panel-2: #1d212a;
-  --line: #2a2f3a;
-  --line-hi: #3a4150;
+  --bg: #0f1216;
+  --sidebar: #11151a;
+  --panel: #15191f;
+  --panel-2: #1a2028;
+  --raised: #1c222a;
+  --active: #202833;
+  --line: rgba(230, 235, 242, 0.08);
+  --line-hi: rgba(230, 235, 242, 0.15);
 
   /* 文字 */
-  --txt: #e6e9f0;
-  --txt-strong: #d6dae4;
-  --txt-2: #9aa2b1;
-  --txt-3: #8a92a2;
+  --txt: #edf0f4;
+  --txt-strong: #d9dee6;
+  --txt-2: #a3aab7;
+  --txt-3: #7f8998;
 
   /* 品牌强调色（唯一） */
-  --acc: #6c8cff;
-  --acc-12: rgba(108, 140, 255, 0.12);
+  --acc: #66a3ff;
+  --acc-12: rgba(102, 163, 255, 0.12);
 
   /* 语义色（仅业务状态） */
   --sev: #f2777a;
@@ -29,7 +32,8 @@
   --na: #8b93a5;
   --na-bg: rgba(139, 147, 165, 0.12);
 
-  --focus: #6c8cff;
+  --focus: #66a3ff;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
 
   --font-ui: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', system-ui, sans-serif;
   --font-mono: 'Cascadia Code', Consolas, ui-monospace, monospace;
@@ -48,7 +52,7 @@ body {
 body {
   background: var(--bg);
   color: var(--txt);
-  font: 13px/1.65 var(--font-ui);
+  font: 14px/1.55 var(--font-ui);
   -webkit-font-smoothing: antialiased;
 }
 #app {
@@ -97,9 +101,9 @@ textarea {
   outline-offset: 1px;
 }
 .btn {
-  height: 30px;
+  height: 32px;
   padding: 0 14px;
-  border-radius: 6px;
+  border-radius: 8px;
   border: 1px solid var(--line);
   background: transparent;
   color: var(--txt-2);
@@ -126,7 +130,7 @@ textarea {
   background: var(--acc);
   border-color: var(--acc);
   color: #0e1117;
-  font-weight: 600;
+  font-weight: 500;
 }
 .btn.pri:hover {
   filter: brightness(1.08);

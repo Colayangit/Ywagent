@@ -37,7 +37,7 @@ withDefaults(
   display: flex;
   flex-direction: column;
   gap: 16px;
-  padding: 20px 24px;
+  padding: 28px 32px 32px;
   min-height: 100%;
 }
 .detail-page__hero {
@@ -51,8 +51,8 @@ withDefaults(
   border-radius: 8px;
 }
 .detail-page__title {
-  font-size: 20px;
-  font-weight: 700;
+  font-size: 28px;
+  font-weight: 500;
   color: var(--txt);
 }
 .detail-page__meta {

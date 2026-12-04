@@ -4,15 +4,18 @@ import { ref } from 'vue'
 import AppIcon from '@/components/icons/AppIcon.vue'
 
 const emit = defineEmits<{ send: [text: string] }>()
+const props = withDefaults(defineProps<{ disabled?: boolean }>(), { disabled: false })
 const draft = ref('')
 
 function onKeydown(e: KeyboardEvent) {
+  if (props.disabled) return
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
     e.preventDefault()
     submit()
   }
 }
 function submit() {
+  if (props.disabled) return
   const text = draft.value.trim()
   if (!text) return
   emit('send', text)
@@ -27,10 +30,11 @@ function submit() {
       <textarea
         v-model="draft"
         rows="1"
-        placeholder="继续追问：证据、拓扑、工单进展…"
+        :disabled="props.disabled"
+        :placeholder="props.disabled ? '运行中，可等待完成或先取消运行' : '继续追问：证据、拓扑、工单进展…'"
         @keydown="onKeydown"
       />
-      <button class="comp-send focusable" title="发送" @click="submit">
+      <button class="comp-send focusable" title="发送" :disabled="props.disabled" @click="submit">
         <AppIcon name="send" :size="13" />
       </button>
     </div>
@@ -78,6 +82,14 @@ textarea {
 }
 textarea::placeholder {
   color: var(--txt-3);
+}
+textarea:disabled {
+  cursor: not-allowed;
+  opacity: 0.7;
+}
+.comp-send:disabled {
+  background: var(--line-hi);
+  cursor: not-allowed;
 }
 .comp-send {
   width: 28px;

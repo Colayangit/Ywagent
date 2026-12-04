@@ -2,6 +2,7 @@
 /* 根因结论：结论行 + 证据支持/缺失清单 + 复核按钮 */
 import AppIcon from '@/components/icons/AppIcon.vue'
 import type { RcaResult } from '@/api/types'
+import { EVIDENCE_STATE_LABELS, labelOf } from '@/utils/labels'
 
 const props = defineProps<{ rca: RcaResult }>()
 const emit = defineEmits<{ review: [] }>()
@@ -17,7 +18,7 @@ const emit = defineEmits<{ review: [] }>()
     <div class="evhead">证据支持 / 缺失清单</div>
     <div class="evlist">
       <div v-for="(it, i) in props.rca.items" :key="i" class="ev-li">
-        <span class="st" :class="{ miss: it.state === 'MISSING' }">{{ it.state }}</span>
+        <span class="st" :class="{ miss: it.state === 'MISSING' }">{{ labelOf(EVIDENCE_STATE_LABELS, it.state) }}</span>
         <span class="nm">{{ it.name }}</span>
         <span class="d">{{ it.meta }}</span>
       </div>

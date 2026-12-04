@@ -132,6 +132,21 @@ class ConversationContract(Protocol):
 
     def list_messages(self, conversation_id: str, limit: int = 50) -> list[dict[str, Any]]: ...
 
+    def effective_policy(self, conversation_id: str) -> dict[str, Any]: ...
+
+    def list_preferences(self, user_id: int) -> list[dict[str, Any]]: ...
+
+    def get_preference(self, user_id: int, key: str) -> dict[str, Any] | None: ...
+
+    def set_preference(
+        self, user_id: int, key: str, value: dict[str, Any], *,
+        expected_revision: int | None = None,
+    ) -> dict[str, Any]: ...
+
+    def delete_preference(
+        self, user_id: int, key: str, *, expected_revision: int | None = None,
+    ) -> dict[str, Any]: ...
+
 
 @runtime_checkable
 class ModelContract(Protocol):

@@ -43,7 +43,10 @@ function pick(index: number) {
       </span>
       <span class="time">{{ props.set.expires_at.slice(11, 19) }}</span>
     </button>
-    <div class="cd">选择倒计时 <b>{{ remainText }}</b>，超时后按默认归并策略并入事件 1</div>
+    <div class="cd" :class="{ expired: remain === 0 }">
+      <template v-if="remain > 0">选择倒计时 <b>{{ remainText }}</b>，超时后按默认归并策略并入事件 1</template>
+      <template v-else>已超时，系统将按默认归并策略处理</template>
+    </div>
   </div>
 </template>
 
@@ -125,5 +128,8 @@ h3 {
   color: var(--warn);
   font-family: var(--font-mono);
   font-weight: 400;
+}
+.cd.expired {
+  color: var(--warn);
 }
 </style>

@@ -39,3 +39,29 @@ class GraphBuild(TopologyBase):
     created_by: Mapped[str] = mapped_column(default="system")
     updated_at: Mapped[datetime] = mapped_column(default=utcnow)
     updated_by: Mapped[str] = mapped_column(default="system")
+
+
+class GraphConnection(TopologyBase):
+    """graph_connection（M4-14）：Neo4j 连接配置；密码只在 credential 表。"""
+
+    __tablename__ = "graph_connection"
+
+    connection_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    public_id: Mapped[str] = mapped_column(String(26), unique=True)
+    name: Mapped[str] = mapped_column(String(128), unique=True)
+    uri: Mapped[str] = mapped_column(String(256))
+    username: Mapped[str] = mapped_column(String(128))
+    credential_ref: Mapped[str] = mapped_column(String(128))
+    database: Mapped[str | None] = mapped_column(String(64))
+    default_build_id: Mapped[int | None] = mapped_column(BigInteger)
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False)
+    status: Mapped[str] = mapped_column(String(16), default="ACTIVE")
+    last_test_at: Mapped[datetime | None] = mapped_column()
+    last_test_ok: Mapped[bool | None] = mapped_column(Boolean)
+    last_test_error: Mapped[str | None] = mapped_column(String(512))
+    last_test_latency_ms: Mapped[int | None] = mapped_column(Integer)
+    revision: Mapped[int] = mapped_column(BigInteger, default=1)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    created_by: Mapped[str] = mapped_column(default="system")
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow)
+    updated_by: Mapped[str] = mapped_column(default="system")

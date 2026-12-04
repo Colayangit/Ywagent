@@ -13,7 +13,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from ywprobe.buffer import Buffer  # noqa: E402
 from ywprobe.collector import ThresholdState, evaluate  # noqa: E402
-from ywprobe.config import ConfigError, load_config  # noqa: E402
+from ywprobe.config import Config, ConfigError, load_config  # noqa: E402
+from ywprobe.logging_setup import configure_logging  # noqa: E402
 
 
 def test_config_rejects_non_https(tmp_path):
@@ -59,3 +60,56 @@ def test_evaluate_alert_then_recovery():
     rec = evaluate({"cpu_percent": 50, "mem_percent": None, "disk_percent": None,
                     "disk_inode_percent": None}, cfg, states)
     assert rec == [{"kind": "RECOVERY", "metric": "cpu_percent", "value": 50, "limit": 80}]
+
+
+def test_config_log_rotation_fields(tmp_path):
+    path = tmp_path / "probe.yaml"
+    path.write_text(
+        "platform_base_url: https://ops.example.com\n"
+        "log_file: /var/lib/ywprobe/ywprobe.log\n"
+        "log_level: debug\n"
+        "log_max_bytes: 1024\n"
+        "log_backup_count: 3\n",
+        encoding="utf-8",
+    )
+    cfg = load_config(str(path))
+    assert cfg.log_file == "/var/lib/ywprobe/ywprobe.log"
+    assert cfg.log_level == "DEBUG"
+    assert cfg.log_max_bytes == 1024 and cfg.log_backup_count == 3
+
+
+def test_config_rejects_bad_log_settings(tmp_path):
+    path = tmp_path / "probe.yaml"
+    path.write_text("platform_base_url: https://ops.example.com\nlog_level: LOUD\n",
+                    encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_config(str(path))
+    path.write_text("platform_base_url: https://ops.example.com\nlog_max_bytes: 0\n",
+                    encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_config(str(path))
+    path.write_text("platform_base_url: https://ops.example.com\nlog_backup_count: 0\n",
+                    encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_config(str(path))
+
+
+def test_logging_rotates_by_size(tmp_path):
+    import logging
+
+    log_path = tmp_path / "ywprobe.log"
+    cfg = Config(platform_base_url="https://ops.example.com", ca_file=None, log_file=str(log_path),
+                 log_max_bytes=256, log_backup_count=2)
+    configure_logging(cfg)
+    logger = logging.getLogger("ywprobe.rotation-test")
+    for i in range(40):
+        logger.info("line-%03d %s", i, "x" * 30)
+    for handler in logging.getLogger().handlers:
+        handler.flush()
+    backups = sorted(p.name for p in tmp_path.glob("ywprobe.log.*"))
+    assert log_path.is_file()
+    assert backups, "超过 max_bytes 应生成轮转文件"
+    assert len(backups) <= 2
+    for handler in list(logging.getLogger().handlers):
+        logging.getLogger().removeHandler(handler)
+        handler.close()

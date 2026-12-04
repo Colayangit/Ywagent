@@ -1,7 +1,7 @@
 """部分唯一索引专项复测（独立键，排除前序干扰）"""
 import psycopg2
 
-c = psycopg2.connect(host="127.0.0.1", port=54321, user="ywops",
+c = psycopg2.connect(host="192.168.27.129", port=54321, user="ywops",
                      password="local-test-kingbase", dbname="yw_agent", connect_timeout=10)
 c.autocommit = True
 cur = c.cursor()

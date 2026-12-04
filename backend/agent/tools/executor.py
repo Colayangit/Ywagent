@@ -17,12 +17,13 @@ from typing import Any
 
 import anyio
 
-from ..models import ToolInvocation
-from .registry import ToolRegistry, ToolSpec
+from backend.shared import contracts
 from backend.shared.common.errors import ApiError
 from backend.shared.common.ids import new_public_id
 from backend.shared.common.timeutil import utcnow
-from backend.shared import contracts
+
+from ..models import ToolInvocation
+from .registry import ToolRegistry, ToolSpec
 
 
 def _write_invocation(
@@ -62,7 +63,7 @@ class ToolExecutor:
         self._registry = registry
         self._sm = sessionmaker
 
-    def _session(self):  # noqa: ANN201
+    def _session(self):
         if self._sm is not None:
             return self._sm
         from backend.shared.persistence import base as pbase
@@ -106,7 +107,7 @@ class ToolExecutor:
         try:
             with anyio.fail_after(spec.timeout_s):
                 result = await anyio.to_thread.run_sync(
-                    lambda: handler(args, run_token)  # noqa: ARG005
+                    lambda: handler(args, run_token)
                 )
         except TimeoutError as exc:
             self._audit(run_id, spec, args_digest, "TIMEOUT", int((time.monotonic() - started) * 1000), None, "TOOL-1504")
@@ -153,7 +154,11 @@ class ToolExecutor:
 # ---- 首期 4 只读工具登记（02 §3.3 子集；实现侧 composition 绑定，单测注入 fake） ----
 
 def declare_default_tools(registry: ToolRegistry) -> None:
-    """登记 4 只读工具（M2-AG-04）：incident.search/get、knowledge.search、metric.query。"""
+    """登记首期只读工具（M2-AG-04/05；02 §3.3）。
+
+    已落地：incident.search/get、evidence.get、ticket.search、knowledge.search、
+    metric.query、rule.list/get、graph.query、datasource.sql_template。
+    """
     registry.declare(ToolSpec(
         name="incident.search", version="1",
         description="按资产/时间窗/状态查事件",
@@ -175,6 +180,26 @@ def declare_default_tools(registry: ToolRegistry) -> None:
         summary_template="事件 {incident_id} 详情已取得",
     ))
     registry.declare(ToolSpec(
+        name="evidence.get", version="1",
+        description="指定分析版本的证据摘要与事实卡",
+        input_schema={"type": "object", "required": ["incident_id"]},
+        output_schema={"type": "object"},
+        required_permissions=("tool:evidence:read",),
+        contract_method="IncidentContract.get_evidence",
+        mcp_server="incident_mcp", timeout_s=10.0,
+        summary_template="证据已取得（分析版本 {result[analysis_version]}）",
+    ))
+    registry.declare(ToolSpec(
+        name="ticket.search", version="1",
+        description="工单查询（只读）",
+        input_schema={"type": "object", "required": ["q"]},
+        output_schema={"type": "object"},
+        required_permissions=("tool:ticket:read",),
+        contract_method="IncidentContract.search_tickets",
+        mcp_server="incident_mcp", timeout_s=10.0,
+        summary_template="工单查询命中 {result[total]} 条",
+    ))
+    registry.declare(ToolSpec(
         name="knowledge.search", version="1",
         description="混合检索（按知识集授权）",
         input_schema={"type": "object", "required": ["query"]},
@@ -194,16 +219,74 @@ def declare_default_tools(registry: ToolRegistry) -> None:
         mcp_server="metric_mcp", timeout_s=10.0,
         summary_template="指标查询返回 {result[total]} 点",
     ))
+    registry.declare(ToolSpec(
+        name="rule.list", version="1",
+        description="已发布规则清单（只读）",
+        input_schema={"type": "object", "required": []},
+        output_schema={"type": "object"},
+        required_permissions=("tool:rule:read",),
+        contract_method="RuleContract.list_published",
+        mcp_server=None, timeout_s=10.0,
+        summary_template="已发布规则 {result[total]} 条",
+    ))
+    registry.declare(ToolSpec(
+        name="rule.get", version="1",
+        description="按规则编码取已发布规则（只读）",
+        input_schema={"type": "object", "required": ["rule_code"]},
+        output_schema={"type": "object"},
+        required_permissions=("tool:rule:read",),
+        contract_method="RuleContract.get_published",
+        mcp_server=None, timeout_s=10.0,
+        summary_template="规则 {rule_code} v{result[version]}",
+    ))
+    registry.declare(ToolSpec(
+        name="graph.query", version="1",
+        description="图谱预置有参模板查询（活动版本 + 授权裁剪）",
+        input_schema={"type": "object", "required": ["template_id", "params"]},
+        output_schema={"type": "object"},
+        required_permissions=("tool:graph:query",),
+        contract_method="TopologyContract.query_template",
+        mcp_server="topology_mcp", timeout_s=10.0,
+        summary_template="图谱模板 {template_id} 返回 {result[node_count]} 个节点",
+    ))
+    registry.declare(ToolSpec(
+        name="datasource.sql_template", version="1",
+        description="执行管理员预置的只读参数化 SQL 模板",
+        input_schema={"type": "object", "required": ["template_code", "params"]},
+        output_schema={"type": "object"},
+        required_permissions=("tool:datasource:query",),
+        contract_method="DataSourceContract.run_template",
+        mcp_server="sql_mcp", timeout_s=65.0,
+        summary_template="SQL 模板 {template_code} 返回 {result[row_count]} 行",
+    ))
 
 
 def bind_default_tools(registry: ToolRegistry) -> None:
     """绑定契约 handler：首期全部进程内调用 shared/contracts 域实现。"""
     registry.bind("incident.search", lambda args, run_token: contracts.contract_impl("incident").search_incidents(args.get("q") or {}, run_token))
     registry.bind("incident.get", lambda args, run_token: contracts.contract_impl("incident").get_incident(str(args["incident_id"]), run_token))
+    registry.bind("evidence.get", lambda args, run_token: contracts.contract_impl("incident").get_evidence(
+        str(args["incident_id"]), args.get("analysis_version"), run_token))
+    registry.bind("ticket.search", lambda args, run_token: contracts.contract_impl("incident").search_tickets(args.get("q") or {}, run_token))
     registry.bind("knowledge.search", lambda args, run_token: contracts.contract_impl("knowledge").retrieve(str(args["query"]), list(args.get("knowledge_set_ids") or []), run_token))
     registry.bind("metric.query", lambda args, run_token: contracts.contract_impl("metric").query_metric(args.get("req") or {}, run_token))
+    registry.bind("rule.list", lambda args, run_token: _rule_list(args, run_token))
+    registry.bind("rule.get", lambda args, run_token: contracts.contract_impl("rule").get_published(str(args["rule_code"]), run_token))
+    registry.bind("graph.query", lambda args, run_token: contracts.contract_impl("topology").query_template(
+        str(args["template_id"]), args.get("params") or {}, run_token))
+    registry.bind("datasource.sql_template", lambda args, run_token: contracts.contract_impl("datasource").run_template(
+        str(args["template_code"]), args.get("params") or {}, run_token))
+
+
+def _rule_list(args: dict[str, Any], run_token: str) -> dict[str, Any]:
+    """list_published 返回 list；统一为 dict 结果（ToolExecutor 结果校验要求）。"""
+    rules = contracts.contract_impl("rule").list_published(run_token)
+    return {"rules": rules, "total": len(rules)}
 
 
 __all__ = [
-    "ToolExecutor", "declare_default_tools", "bind_default_tools", "new_public_id",
+    "ToolExecutor",
+    "bind_default_tools",
+    "declare_default_tools",
+    "new_public_id",
 ]

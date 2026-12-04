@@ -5,6 +5,7 @@ __pycache__/
 .import_linter_cache/
 *.egg-info/
 .venv/
+venv/
 node_modules/
 dist/
 build/
@@ -12,6 +13,12 @@ build/
 .env.*
 !.env.example
 *.log
+*.out
 *.db
+*.sqlite
 *.pem
 *.key
+_backup_v13/
+_v14/
+.github-docs-publish/
+*.zip

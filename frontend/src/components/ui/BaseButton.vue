@@ -32,9 +32,9 @@ const isDisabled = computed(() => props.disabled || props.loading)
 
 <style scoped>
 .ui-btn {
-  height: 30px;
+  height: 32px;
   padding: 0 14px;
-  border-radius: 6px;
+  border-radius: 8px;
   border: 1px solid var(--line);
   background: transparent;
   color: var(--txt-2);
@@ -44,6 +44,8 @@ const isDisabled = computed(() => props.disabled || props.loading)
   align-items: center;
   justify-content: center;
   gap: 6px;
+  white-space: nowrap;
+  flex: none;
   transition:
     background 150ms ease,
     border-color 150ms ease,
@@ -69,7 +71,7 @@ const isDisabled = computed(() => props.disabled || props.loading)
   background: var(--acc);
   border-color: var(--acc);
   color: #0e1117;
-  font-weight: 600;
+  font-weight: 500;
 }
 .ui-btn--primary:hover:not(:disabled) {
   filter: brightness(1.08);

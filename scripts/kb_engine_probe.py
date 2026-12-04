@@ -4,7 +4,7 @@ from sqlalchemy import create_engine, text
 # 方案A：startup options 伪装 server_version
 try:
     eng = create_engine(
-        "postgresql+psycopg2://ywops:local-test-kingbase@127.0.0.1:54321/yw_agent",
+        "postgresql+psycopg2://ywops:local-test-kingbase@192.168.27.129:54321/yw_agent",
         connect_args={"options": "-c server_version=13.3"},
         future=True,
     )
@@ -17,7 +17,7 @@ except Exception as e:
 try:
     import psycopg2 as pg
     def creator():
-        conn = pg.connect(host="127.0.0.1", port=54321, user="ywops",
+        conn = pg.connect(host="192.168.27.129", port=54321, user="ywops",
                           password="local-test-kingbase", dbname="yw_agent")
         try:
             conn.info.server_version = 13_03_00

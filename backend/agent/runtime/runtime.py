@@ -23,8 +23,16 @@ from typing import Any
 
 from sqlalchemy import select, update
 
+from backend.shared import contracts
+from backend.shared.common.errors import ApiError
+from backend.shared.common.ids import new_public_id
+from backend.shared.common.timeutil import utcnow
+from backend.shared.persistence.biz_no import next_biz_no
+
 from ..memory.manager import LOCK_RENEW_MS, MemoryManager
 from ..models import AgentNodeRun, AgentRun, SessionState, ToolInvocation
+from ..sse.bus import SseBus
+from ..tools.executor import ToolExecutor
 from .graph import (
     Cancelled,
     Revoked,
@@ -32,13 +40,6 @@ from .graph import (
     resolve_nodes,
     run_graph,
 )
-from ..sse.bus import SseBus
-from ..tools.executor import ToolExecutor
-from backend.shared.common.errors import ApiError
-from backend.shared.common.ids import new_public_id
-from backend.shared.common.timeutil import utcnow
-from backend.shared import contracts
-from backend.shared.persistence.biz_no import next_biz_no
 
 TERMINAL_STATUSES = ("SUCCEEDED", "FAILED", "CANCELED", "INTERRUPTED")
 logger = logging.getLogger(__name__)
@@ -79,7 +80,7 @@ class AgentRuntime:
 
     # ---- 基础设施 -----------------------------------------------------------
 
-    def _session(self):  # noqa: ANN201
+    def _session(self):
         if self._sm is not None:
             return self._sm()
         from backend.shared.persistence import base as pbase
@@ -197,6 +198,19 @@ class AgentRuntime:
             resolved = route_capability(capability)
             snapshot = (self._load_assistant_snapshot() if assistant_snapshot is None
                         else deepcopy(assistant_snapshot))
+            # 长期记忆（M4-17）：仅当生效策略开启时装载用户显式偏好；失败不阻断运行。
+            try:
+                policy = (conversation.effective_policy(session_public_id) or {}).get("policy") or {}
+                enabled = bool(policy.get("memory_enabled", True)) and bool(
+                    policy.get("long_term_memory_enabled"))
+                if enabled:
+                    prefs = conversation.list_preferences(ctx.user_id)
+                    if prefs:
+                        snapshot["user_preferences"] = {
+                            str(p["key"]): p.get("value") or {} for p in prefs}
+            except Exception:  # noqa: BLE001 —— 偏好读取失败按无偏好继续
+                logger.debug("load user preferences failed session=%s",
+                             session_public_id, exc_info=True)
             sess_pk = conversation_state.session_id
             with self._session() as session, session.begin():
                 biz_no = next_biz_no(session, "RN")
@@ -291,8 +305,9 @@ class AgentRuntime:
             while not renew_stop.wait(LOCK_RENEW_MS / 1000.0):
                 try:
                     self.memory.renew_session_lock(session_public_id, lock_token)
-                except Exception:  # noqa: BLE001 —— 续租失败不阻断（Redis 抖动容忍）
-                    pass
+                except Exception:
+                    logger.debug("renew session lock failed session=%s", session_public_id,
+                                 exc_info=True)
 
         threading.Thread(target=renew_loop, daemon=True).start()
         try:
@@ -300,9 +315,14 @@ class AgentRuntime:
                       {"capability": ctx.capability,
                        "release_record_id": ctx.state["assistant"].get("release_record_id")},
                       restricted=False)
+            def emit_lifecycle(event: str, payload: dict[str, Any], restricted: bool = False) -> None:
+                # 06 §12.12：节点运行审计链落库（运行抽屉/复盘依赖；失败不阻断主流程）
+                if event in ("node.started", "node.completed"):
+                    self._record_node_event(run_public_id, payload)
+                self.emit(self._get_run(run_public_id), run_token, event, payload, restricted)
+
             await run_graph(resolve_nodes(ctx.resolved_capability), ctx, self.executor,
-                            emit_lifecycle=lambda e, p, restricted=False: self.emit(
-                                self._get_run(run_public_id), run_token, e, p, restricted))
+                            emit_lifecycle=emit_lifecycle)
             await self._finish_success(run_public_id, session_public_id, ctx)
         except Revoked:
             return  # _revoke 已完成落库与终态事件
@@ -329,6 +349,39 @@ class AgentRuntime:
         finally:
             renew_stop.set()
             self._release(run_public_id)
+
+    def _record_node_event(self, run_public_id: str, payload: dict[str, Any]) -> None:
+        """节点生命周期落 `agent_node_run`（同节点 RUNNING 行就地更新，不重复插入）。"""
+        node_id = payload.get("node_id")
+        status = payload.get("status")
+        if not node_id or not status:
+            return
+        try:
+            with self._session() as session, session.begin():
+                run_pk = session.execute(
+                    select(AgentRun.run_id).where(AgentRun.public_id == run_public_id)
+                ).scalar_one_or_none()
+                if run_pk is None:
+                    return
+                row = session.execute(
+                    select(AgentNodeRun).where(
+                        AgentNodeRun.run_id == run_pk,
+                        AgentNodeRun.node_id == str(node_id),
+                        AgentNodeRun.status == "RUNNING",
+                    ).order_by(AgentNodeRun.node_run_id.desc())
+                ).scalars().first()
+                if row is None:
+                    row = AgentNodeRun(
+                        run_id=run_pk, node_id=str(node_id), attempt=1, status=str(status),
+                    )
+                    session.add(row)
+                row.status = str(status)
+                if status != "RUNNING":
+                    row.ended_at = utcnow()
+                    row.duration_ms = payload.get("duration_ms")
+        except Exception:  # 审计落库失败不得影响运行主流程
+            logger.debug("record node run failed run=%s node=%s", run_public_id, node_id,
+                         exc_info=True)
 
     # ---- 终态（04 §11 顺序：落库 → emit） ------------------------------------
 
@@ -357,15 +410,19 @@ class AgentRuntime:
             })
             return
         explanation_mode = ctx.state.get("explanation_mode") or "LLM"
+        violations = list(ctx.state.get("validation_violations") or [])
         content = {"text": ctx.state.get("text") or "",
                    "citations": ctx.state.get("citations") or [],
                    "explanation_mode": explanation_mode}
+        if violations:
+            # 只记规则与命中项（可判定、无原始模型文本重放）
+            content["validation_violations"] = violations
         message_public_id = self._append_assistant_message(session_public_id, run_public_id, content)
         self._mark_terminal(run.run_id, "SUCCEEDED")
         self.emit(run, run_token, "run.completed", {
             "final_message_id": message_public_id,
             "usage": {"estimated": True},
-            "explanation": {"mode": explanation_mode, "violation_recorded": False},
+            "explanation": {"mode": explanation_mode, "violation_recorded": bool(violations)},
         }, restricted=False)
 
     async def _finish_terminal(
@@ -419,14 +476,15 @@ class AgentRuntime:
             conversation = contracts.contract_impl("conversation")
             if run.message_id:
                 conversation.finalize_message(str(run.message_id), content, "CANCELED")
-        except Exception:  # noqa: BLE001 —— 占位消息缺省时静默
-            pass
+        except Exception:
+            logger.debug("finalize placeholder message failed run=%s", run.public_id, exc_info=True)
 
     def _release_lock_only(self, session_public_id: str, lock_token: str) -> None:
         try:
             self.memory.release_session_lock(session_public_id, lock_token)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception:
+            logger.debug("release session lock failed session=%s", session_public_id,
+                         exc_info=True)
 
     def _release(self, run_public_id: str) -> None:
         lock_token = self._lock_tokens.pop(run_public_id, None)
@@ -451,8 +509,8 @@ class AgentRuntime:
                     self._release_lock_only(pub, lock_token)
         try:
             self._client().delete(f"run:cancel:{run_public_id}")
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception:
+            logger.debug("clear cancel marker failed run=%s", run_public_id, exc_info=True)
 
     # ---- 取消（协作；POST /runs/{id}/cancel） --------------------------------
 
@@ -479,14 +537,17 @@ class AgentRuntime:
                 ToolInvocation.summary_text, ToolInvocation.error_code,
             ).where(ToolInvocation.run_id == run.run_id).order_by(ToolInvocation.invocation_id)).mappings().all()
         citations = []
+        fact_card = None
         for event in self.bus.replay(run_public_id, 0):
-            if event.event == "citations.ready":
+            if event.event == "evidence.ready":
+                fact_card = event.payload.get("fact_card")
+            elif event.event == "citations.ready":
                 citations.extend({key: citation[key] for key in ("doc_id", "doc_name", "version", "document_version_id")
                                   if key in citation} for citation in event.payload.get("citations", []))
         if RevocationGuard.check(run.perm_version, run_token):
             raise ApiError("AUTH-1403")
         return {"run_id": run_public_id, "status": run.status, "nodes": [dict(row) for row in nodes],
-                "tools": [dict(row) for row in tools], "citations": citations}
+                "tools": [dict(row) for row in tools], "citations": citations, "fact_card": fact_card}
 
     def cancel_run(self, run_public_id: str, user_id: int, reason: str = "USER") -> dict[str, Any]:
         """幂等取消：置 cancel_requested（Redis 标记），调度器检查点退出 → CANCELED。"""

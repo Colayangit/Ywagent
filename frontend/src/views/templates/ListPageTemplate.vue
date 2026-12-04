@@ -49,8 +49,8 @@ function go(p: number): void {
 .list-page {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 20px 24px;
+  gap: 20px;
+  padding: 28px 32px 32px;
   min-height: 100%;
 }
 .list-page__head {
@@ -59,8 +59,9 @@ function go(p: number): void {
   gap: 12px;
 }
 .list-page__title {
-  font-size: 20px;
-  font-weight: 700;
+  font-size: 28px;
+  line-height: 1.15;
+  font-weight: 500;
   color: var(--txt);
 }
 .list-page__filters {
@@ -93,7 +94,7 @@ function go(p: number): void {
 .pager-btn {
   height: 26px;
   padding: 0 12px;
-  border-radius: 6px;
+  border-radius: 8px;
   border: 1px solid var(--line);
   background: transparent;
   color: var(--txt-2);

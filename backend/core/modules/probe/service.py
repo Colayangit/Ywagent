@@ -29,8 +29,13 @@ from sqlalchemy import select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from backend.core.modules.audit.service import record
-from backend.core.modules.probe.models import Probe, ProbeCredential, ProbeReport
 from backend.core.modules.identity.service import decrypt_secret, encrypt_secret
+from backend.core.modules.probe.models import (
+    Probe,
+    ProbeCredential,
+    ProbeReport,
+    ProbeUpgradeHistory,
+)
 from backend.shared.common.errors import ApiError
 from backend.shared.common.ids import new_public_id
 from backend.shared.common.timeutil import utcnow
@@ -68,6 +73,13 @@ EVT_PROBE_REVOKED = "probe_revoked"
 EVT_PROBE_OFFLINE = "probe_offline"
 EVT_PROBE_RECOVERED = "probe_recovered"
 EVT_PROBE_EXPIRED = "probe_credential_expired"
+EVT_PROBE_UPGRADE_STARTED = "probe_upgrade_started"
+EVT_PROBE_UPGRADE_FINISHED = "probe_upgrade_finished"
+
+UPGRADE_ACTIONS = ("UPGRADE", "ROLLBACK")
+UPGRADE_RESULTS = ("SUCCEEDED", "FAILED_ROLLBACK")
+UPGRADE_PENDING = "PENDING"
+PROBE_ARCHES = ("x86_64", "aarch64")
 
 
 class _AlertSourceView:
@@ -108,15 +120,22 @@ class ProbeService:
         self, name: str, *, host_ip: str | None = None,
         report_period_s: int = 60, collect_items: dict | None = None,
         install_dir: str | None = None, collect_dir: str | None = None,
+        arch: str | None = None,
         operator: str = "system",
     ) -> dict:
         """登记待注册探针并签发一次性 register_token（07 §2.5 管理端）。"""
         session = _current()
         now = utcnow()
+        if arch is not None:
+            arch = arch.strip().lower()
+            if arch not in PROBE_ARCHES:
+                raise ApiError("COMMON-0422", details={
+                    "field": "arch", "allowed": list(PROBE_ARCHES)})
         probe = Probe(
             public_id=new_public_id(),
             name=name[:128],
             host_ip=host_ip,
+            arch=arch,
             install_dir=install_dir,
             collect_dir=collect_dir,
             collect_items_json=collect_items,
@@ -134,6 +153,251 @@ class ProbeService:
             "status": probe.status,
             "register_token": token,
             "expires_at": probe_credential_row(session, int(probe.probe_id)).expires_at,
+        }
+
+    # ------------------------------------------------------ 批量部署（M4-01）
+
+    def batch_install(self, items: list[dict], operator: str = "system") -> dict:
+        """批量登记探针并签发一次性凭证；逐项独立事务，单项失败不阻断其它项。
+
+        返回每项的注册令牌与安装命令（安装脚本 + `ywprobe --register`）。
+        远程执行仍由运维经受控通道完成；本方法只做平台侧编排与留痕。
+        """
+        results: list[dict] = []
+        for index, item in enumerate(items):
+            try:
+                created = self.create_probe(
+                    str(item.get("name") or "")[:128],
+                    host_ip=item.get("host_ip"),
+                    report_period_s=int(item.get("report_period_s") or 60),
+                    collect_items=item.get("collect_items"),
+                    install_dir=item.get("install_dir"),
+                    collect_dir=item.get("collect_dir"),
+                    arch=item.get("arch"),
+                    operator=operator,
+                )
+                created["ok"] = True
+                created["install_command"] = self._install_command(
+                    created["register_token"], item.get("arch"))
+            except ApiError as exc:
+                results.append({
+                    "ok": False, "index": index, "name": item.get("name"),
+                    "error": {"code": exc.code, "message": exc.message,
+                              "details": exc.details},
+                })
+            else:
+                results.append(created)
+        created_n = sum(1 for r in results if r.get("ok"))
+        return {"requested": len(items), "created": created_n,
+                "failed": len(items) - created_n, "results": results}
+
+    @staticmethod
+    def _install_command(token: str, arch: str | None) -> str:
+        """生成单机安装命令（非 root 安装 + 专用用户注册）。"""
+        import shlex
+
+        target = f"ywprobe-{arch}" if arch else "ywprobe-$(uname -m)"
+        return (
+            f"bash packaging/install.sh --binary ../dist/{target} && "
+            f"printf '%s\\n' {shlex.quote(token)} | "
+            "sudo -u ywprobe ywprobe --register"
+        )
+
+    # ---------------------------------------------------- 升级/回滚（M4-01）
+
+    @transactional()
+    def start_upgrade(
+        self, probe_id: int, *, to_version: str, action: str = "UPGRADE",
+        approval_id: int | None = None, artifact_url: str | None = None,
+        sha256: str | None = None, operator: str = "system",
+    ) -> dict:
+        """下发升级/回滚（ACTIVE→UPGRADING），返回待回调历史行。
+
+        两阶段：本方法只记录 PENDING；探针执行后经 `complete_upgrade` 回调
+        SUCCEEDED / FAILED_ROLLBACK，状态回到 ACTIVE（04 §10）。
+        """
+        session = _current()
+        probe = self._probe_or_404(session, probe_id)
+        action = (action or "UPGRADE").upper()
+        to_version = (to_version or "").strip()
+        if action not in UPGRADE_ACTIONS:
+            raise ApiError("COMMON-0422", details={
+                "field": "action", "allowed": list(UPGRADE_ACTIONS)})
+        if not to_version:
+            raise ApiError("COMMON-0422", details={"field": "to_version"})
+        if probe.status != ST_ACTIVE:
+            raise ApiError("PROBE-1001", details={
+                "reason": f"upgrade_not_allowed_status:{probe.status}"})
+        if probe.agent_version == to_version:
+            raise ApiError("COMMON-0409", details={
+                "resource": "probe", "reason": "same_version",
+                "probe_id": probe_id, "version": to_version})
+
+        now = utcnow()
+        history = ProbeUpgradeHistory(
+            probe_id=probe_id,
+            from_version=probe.agent_version,
+            to_version=to_version[:64],
+            action=action,
+            operator=operator[:128],
+            approval_id=approval_id,
+            status=UPGRADE_PENDING,
+            detail_json={
+                "artifact_url": artifact_url, "sha256": sha256,
+                "requested_at": now.isoformat(),
+            },
+            created_by=operator,
+        )
+        session.add(history)
+        session.flush()
+        from_status = probe.status
+        probe.status = ST_UPGRADING
+        probe.revision = int(probe.revision) + 1
+        probe.updated_at = now
+        probe.updated_by = operator
+        record(
+            session,
+            event_code=EVT_PROBE_UPGRADE_STARTED,
+            subject_type="PROBE",
+            subject_id=probe.public_id,
+            object_type="probe_upgrade_history",
+            object_id=str(history.upgrade_id),
+            detail={"operator": operator, "action": action,
+                    "from_status": from_status, "to_status": ST_UPGRADING,
+                    "from_version": history.from_version,
+                    "to_version": history.to_version,
+                    "approval_id": approval_id},
+            created_by=operator,
+        )
+        return self._upgrade_view(history)
+
+    @transactional()
+    def complete_upgrade(
+        self, probe_id: int, token: str, *, upgrade_id: int, result: str,
+        agent_version: str | None = None, detail: dict | None = None,
+    ) -> dict:
+        """探针回调升级结果（身份校验）：PENDING→SUCCEEDED/FAILED_ROLLBACK。"""
+        session = _current()
+        probe, _cred = self.authenticate(session, probe_id, token)
+        history = session.get(ProbeUpgradeHistory, int(upgrade_id))
+        if history is None or int(history.probe_id) != int(probe_id):
+            raise ApiError("COMMON-0404", details={
+                "resource": "probe_upgrade_history", "upgrade_id": upgrade_id})
+        if history.status != UPGRADE_PENDING:
+            raise ApiError("COMMON-1409", details={
+                "resource": "probe_upgrade_history", "upgrade_id": upgrade_id,
+                "status": history.status})
+        result = (result or "").upper()
+        if result not in UPGRADE_RESULTS:
+            raise ApiError("COMMON-0422", details={
+                "field": "result", "allowed": list(UPGRADE_RESULTS)})
+
+        now = utcnow()
+        history.result = result
+        history.status = result
+        history.detail_json = {
+            **(history.detail_json or {}),
+            "reported_at": now.isoformat(),
+            "agent_version": agent_version,
+            "detail": detail,
+        }
+        if result == "SUCCEEDED":
+            if agent_version:
+                probe.agent_version = agent_version[:64]
+            elif history.to_version:
+                probe.agent_version = history.to_version
+        # FAILED_ROLLBACK：保留原版本（from_version），仅恢复状态
+        probe.status = ST_ACTIVE
+        probe.revision = int(probe.revision) + 1
+        probe.updated_at = now
+        probe.updated_by = "probe"
+        record(
+            session,
+            event_code=EVT_PROBE_UPGRADE_FINISHED,
+            subject_type="PROBE",
+            subject_id=probe.public_id,
+            object_type="probe_upgrade_history",
+            object_id=str(history.upgrade_id),
+            detail={"result": result, "action": history.action,
+                    "agent_version": probe.agent_version,
+                    "to_status": ST_ACTIVE},
+            created_by="probe",
+        )
+        return self._upgrade_view(history)
+
+    @transactional()
+    def list_upgrades(self, probe_id: int) -> list[dict]:
+        """升级/回滚历史（新记录在前）。"""
+        session = _current()
+        self._probe_or_404(session, probe_id)
+        rows = session.execute(
+            select(ProbeUpgradeHistory)
+            .where(ProbeUpgradeHistory.probe_id == int(probe_id))
+            .order_by(ProbeUpgradeHistory.upgrade_id.desc())
+        ).scalars().all()
+        return [self._upgrade_view(r) for r in rows]
+
+    def batch_upgrade(self, probe_ids: list[int], *, to_version: str,
+                      action: str = "UPGRADE", approval_id: int | None = None,
+                      artifact_url: str | None = None, sha256: str | None = None,
+                      operator: str = "system") -> dict:
+        """批量升级/回滚；逐探针独立事务，返回成功与失败清单。"""
+        results: list[dict] = []
+        for probe_id in probe_ids:
+            try:
+                row = self.start_upgrade(
+                    int(probe_id), to_version=to_version, action=action,
+                    approval_id=approval_id, artifact_url=artifact_url,
+                    sha256=sha256, operator=operator)
+            except ApiError as exc:
+                results.append({"ok": False, "probe_id": int(probe_id),
+                                "error": {"code": exc.code, "message": exc.message,
+                                          "details": exc.details}})
+            else:
+                results.append({"ok": True, **row})
+        started = sum(1 for r in results if r.get("ok"))
+        return {"requested": len(probe_ids), "started": started,
+                "failed": len(probe_ids) - started, "results": results}
+
+    @transactional()
+    def rollback_probe(self, probe_id: int, *, to_version: str | None = None,
+                       approval_id: int | None = None, operator: str = "system") -> dict:
+        """回滚到指定版本；未指定时取最近一次成功升级的 from_version。"""
+        session = _current()
+        if not to_version:
+            last = session.execute(
+                select(ProbeUpgradeHistory)
+                .where(
+                    ProbeUpgradeHistory.probe_id == int(probe_id),
+                    ProbeUpgradeHistory.action == "UPGRADE",
+                    ProbeUpgradeHistory.status == "SUCCEEDED",
+                    ProbeUpgradeHistory.from_version.is_not(None),
+                )
+                .order_by(ProbeUpgradeHistory.upgrade_id.desc())
+            ).scalars().first()
+            if last is None or not last.from_version:
+                raise ApiError("COMMON-0404", details={
+                    "resource": "probe_upgrade_history",
+                    "reason": "no_previous_version", "probe_id": probe_id})
+            to_version = last.from_version
+        return self.start_upgrade(
+            probe_id, to_version=to_version, action="ROLLBACK",
+            approval_id=approval_id, operator=operator)
+
+    @staticmethod
+    def _upgrade_view(row: ProbeUpgradeHistory) -> dict:
+        return {
+            "upgrade_id": int(row.upgrade_id),
+            "probe_id": int(row.probe_id),
+            "action": row.action,
+            "from_version": row.from_version,
+            "to_version": row.to_version,
+            "status": row.status,
+            "result": row.result,
+            "operator": row.operator,
+            "approval_id": row.approval_id,
+            "detail": row.detail_json or {},
+            "created_at": row.created_at,
         }
 
     @staticmethod

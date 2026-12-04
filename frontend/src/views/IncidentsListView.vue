@@ -9,6 +9,7 @@ import BaseInput from '@/components/ui/BaseInput.vue'
 import StatusTag from '@/components/ui/StatusTag.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import ErrorState from '@/components/ui/ErrorState.vue'
+import { INCIDENT_STATUS_LABELS, SEVERITY_LABELS, labelOf } from '@/utils/labels'
 import type { IncidentListItem, IncidentSeverity } from '@/api/types'
 import { useIncidentStore } from '@/stores/incident'
 
@@ -106,10 +107,10 @@ function openDetail(row: unknown): void {
       @row-click="openDetail"
     >
       <template #cell-severity="{ row }">
-        <StatusTag :tone="severityTone((row as IncidentListItem).severity)" :text="(row as IncidentListItem).severity" />
+        <StatusTag :tone="severityTone((row as IncidentListItem).severity)" :text="labelOf(SEVERITY_LABELS, (row as IncidentListItem).severity)" />
       </template>
       <template #cell-status="{ row }">
-        <StatusTag :tone="statusTone((row as IncidentListItem).status)" :text="(row as IncidentListItem).status" />
+        <StatusTag :tone="statusTone((row as IncidentListItem).status)" :text="labelOf(INCIDENT_STATUS_LABELS, (row as IncidentListItem).status)" />
       </template>
       <template #empty>
         <EmptyState text="无匹配事件" hint="调整筛选条件后重试" />

@@ -70,7 +70,7 @@ function cell(row: unknown, key: string): unknown {
 <style scoped>
 .ui-table-wrap {
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 12px;
   overflow: auto;
   background: var(--panel);
 }
@@ -81,18 +81,18 @@ function cell(row: unknown, key: string): unknown {
 }
 .ui-table th {
   text-align: left;
-  font-weight: 600;
+  font-weight: 500;
   font-size: 12px;
   color: var(--txt-2);
   background: var(--panel-2);
-  padding: 8px 12px;
+  padding: 10px 14px;
   border-bottom: 1px solid var(--line);
   white-space: nowrap;
   position: sticky;
   top: 0;
 }
 .ui-table td {
-  padding: 8px 12px;
+  padding: 10px 14px;
   border-bottom: 1px solid var(--line);
   color: var(--txt);
 }
