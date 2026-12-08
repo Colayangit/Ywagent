@@ -23,7 +23,8 @@ class Settings(BaseSettings):
     # --- 步骤 3/4：主库 / Redis（失败且已配置 → 退出非零） ---
     db_dsn: str | None = None            # OPS_DB_DSN
     db_echo: bool = False
-    redis_url: str | None = None         # OPS_REDIS_URL
+    redis_url: str | None = None         # OPS_REDIS_URL（API/SSE/Celery broker）
+    celery_result_backend: str | None = None  # OPS_CELERY_RESULT_BACKEND
     sse_buffer_ttl_s: int = 3600         # OPS_SSE_BUFFER_TTL_S；SSE Stream 缓冲过期（默认 1h）
     # --- 步骤 5~8：MinIO / Neo4j / Milvus / 模型服务（失败 → degraded 继续） ---
     minio_endpoint: str | None = None    # OPS_MINIO_ENDPOINT

@@ -1,7 +1,7 @@
 # Local dev API launcher (Windows PowerShell 5.1)
 # Usage: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run_api_local.ps1
 # Optional: -NoPause  (do not wait for Enter after exit; used for automation)
-# Defaults point to the dev environment; existing env vars win.
+# Local Kingbase/MinIO/Milvus defaults; Redis credentials and URLs are read from root .env or process env.
 
 param([switch]$NoPause)
 
@@ -9,15 +9,11 @@ $ErrorActionPreference = "Continue"
 Set-Location (Split-Path -Parent $PSScriptRoot)
 
 if (-not $env:OPS_DB_DSN) {
-    $env:OPS_DB_DSN = "kingbase+psycopg2://ywops:local-test-kingbase@192.168.27.129:54321/yw_agent"
+    $env:OPS_DB_DSN = "kingbase+psycopg2://system:system@127.0.0.1:54321/yw_agent"
 }
-if (-not $env:OPS_REDIS_URL) { $env:OPS_REDIS_URL = "redis://192.168.27.129:16379/0" }
-if (-not $env:OPS_MINIO_ENDPOINT) { $env:OPS_MINIO_ENDPOINT = "http://192.168.27.129:19000" }
-if (-not $env:OPS_MINIO_ACCESS_KEY) { $env:OPS_MINIO_ACCESS_KEY = "ywops" }
-if (-not $env:OPS_MINIO_SECRET_KEY) { $env:OPS_MINIO_SECRET_KEY = "local-test-minio" }
-if (-not $env:OPS_MILVUS_URI) { $env:OPS_MILVUS_URI = "http://192.168.27.129:19530" }
-if (-not $env:OPS_NEO4J_URI) { $env:OPS_NEO4J_URI = "bolt://192.168.27.129:17687" }
-if (-not $env:OPS_NEO4J_PASSWORD) { $env:OPS_NEO4J_PASSWORD = "local-test-neo4j" }
+if (-not $env:OPS_MINIO_ENDPOINT) { $env:OPS_MINIO_ENDPOINT = "http://localhost:9000" }
+if (-not $env:OPS_MILVUS_URI) { $env:OPS_MILVUS_URI = "http://127.0.0.1:19530" }
+if (-not $env:OPS_NEO4J_URI) { $env:OPS_NEO4J_URI = "bolt://localhost:7687" }
 if (-not $env:OPS_LOG_LEVEL) { $env:OPS_LOG_LEVEL = "info" }
 # Dev-only egress allowlist: the lab services live on 192.168.27.0/24.
 # Purpose keys are case-sensitive: DATASOURCE (datasources) and model (model gateway).

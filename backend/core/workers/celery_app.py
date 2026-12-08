@@ -16,7 +16,7 @@ settings = get_settings()
 celery_app = Celery(
     "yw_agent",
     broker=settings.redis_url or "memory://",
-    backend=settings.redis_url or "cache+memory://",
+    backend=settings.celery_result_backend or settings.redis_url or "cache+memory://",
     include=["backend.core.workers.tasks"],
 )
 
