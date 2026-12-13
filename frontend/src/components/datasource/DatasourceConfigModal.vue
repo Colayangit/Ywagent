@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
+import { useToastStore } from '@/stores/toast'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
@@ -19,6 +20,7 @@ type ConnectorKey = 'mysql' | 'kingbase' | 'dameng' | 'postgresql' | 'http' | 'm
 type Stage = 'connector' | 'connection' | 'review'
 interface Connector { key: ConnectorKey; name: string; short: string; detail: string; kind: DatasourceType; port?: string; ready: boolean }
 
+const toast = useToastStore()
 const open = defineModel<boolean>('open', { default: false })
 const props = defineProps<{ editing?: DatasourceDto | null }>()
 const emit = defineEmits<{ saved: [message: string] }>()
@@ -36,7 +38,6 @@ const stage = ref<Stage>('connector')
 const error = ref('')
 const saving = ref(false)
 const testing = ref(false)
-const testResult = ref<{ ok: boolean; text: string } | null>(null)
 const egressOptions = ref<EgressOption[]>([])
 const egressNotice = ref('')
 const form = reactive({
@@ -147,7 +148,6 @@ function reset(): void {
     freeQueryEnabled: false, blockedTables: '', freeQueryMaxRows: '200', freeQueryTimeout: '10',
   })
   error.value = ''
-  testResult.value = null
   stage.value = 'connector'
 }
 
@@ -169,7 +169,6 @@ function populate(row: DatasourceDto): void {
   form.egressPurpose = row.egressPurpose || 'DATASOURCE'
   form.status = row.status
   const sync = (params.sync ?? {}) as Record<string, unknown>
-  form.syncEnabled = Object.keys(sync).length > 0
   form.syncTable = String(sync.table ?? '')
   form.cursorFields = Array.isArray(sync.cursor_fields) ? sync.cursor_fields.join(',') : 'updated_at,id'
   form.pageSize = String(sync.page_size ?? 200)
@@ -187,16 +186,6 @@ watch(open, async (value) => {
   else reset()
   await loadEgressOptions()
 })
-
-/* 连接参数一旦修改，旧的测试结论不再可信 */
-watch(
-  () => [
-    form.connector, form.host, form.port, form.database, form.username,
-    form.password, form.httpUrl, form.rowPath, form.egressPurpose,
-    form.objectEndpoint, form.objectBucket, form.objectAccessKey,
-  ],
-  () => { testResult.value = null },
-)
 
 function choose(item: Connector): void {
   if (!item.ready) return
@@ -326,7 +315,6 @@ async function ensureCredential(previous: number | null): Promise<{ ref: number 
 
 /** 独立连接测试：不保存数据源；带密码时临时新建凭据，测完立即删除。 */
 async function runTest(): Promise<void> {
-  testResult.value = null
   if (!validConnection()) { stage.value = 'connection'; return }
   testing.value = true
   let tempCredential: number | null = null
@@ -349,20 +337,17 @@ async function runTest(): Promise<void> {
       egressPurpose: form.egressPurpose,
     })
     if (probe.ok) {
-      testResult.value = { ok: true, text: `连接成功（${probe.latencyMs} ms）` }
+      toast.success(`连接成功（${probe.latencyMs} ms）`)
     } else {
       const base = probe.message.startsWith('连接失败')
         ? probe.message
         : `连接失败：${probe.message}`
       // 出站策略拒绝的统一文案本身不解释原因，这里补上「为什么」与下一步动作
       const deniedByPolicy = probe.message.includes('目标不可达或不被允许') && targetEgressWarning.value
-      testResult.value = { ok: false, text: deniedByPolicy ? `${base}。${targetEgressWarning.value}` : base }
+      toast.error(deniedByPolicy ? `${base}。${targetEgressWarning.value}` : base)
     }
   } catch (reason) {
-    testResult.value = {
-      ok: false,
-      text: reason instanceof Error ? reason.message : '连接测试未通过',
-    }
+    toast.error(reason instanceof Error ? reason.message : '连接测试未通过')
   } finally {
     if (tempCredential) {
       try { await deleteCredential(tempCredential) } catch { /* 临时凭据清理失败不影响结果 */ }
@@ -409,14 +394,14 @@ async function save(): Promise<void> {
 
 <template>
   <BaseModal v-model:open="open" :title="editing ? `配置数据源 · ${editing.name}` : '新建数据源'" description="选择连接器，填写连接信息并完成验证" :width="920">
-    <div class="wizard">
+    <div class="wizard datasource-wizard">
       <nav class="steps" aria-label="配置步骤">
         <button :class="{ active: stage === 'connector', done: stage !== 'connector' }" @click="stage = 'connector'"><span>1</span><b>选择类型</b><small>数据库或接口</small></button>
         <button :class="{ active: stage === 'connection', done: stage === 'review' }" @click="stage = 'connection'"><span>2</span><b>连接配置</b><small>地址与凭据</small></button>
         <button :class="{ active: stage === 'review' }" @click="valid() && (stage = 'review')"><span>3</span><b>确认并保存</b><small>检查配置</small></button>
       </nav>
 
-      <section class="content">
+      <section class="wizard-content">
         <template v-if="stage === 'connector'">
           <header><h3>选择数据源类型</h3><p>连接器决定后续字段和验证方式</p></header>
           <div class="connector-grid">
@@ -451,7 +436,6 @@ async function save(): Promise<void> {
                 <small class="field-hint">{{ currentPolicy?.description }}</small>
               </label>
             </div>
-            <div class="note"><AppIcon name="key" :size="16" /><div><b>密码由密钥库加密保存</b><p>提交时自动调用密钥库接口，仅在数据库中保存 AES-256-GCM 密文；连接参数与日志中不会出现明文{{ form.credentialRef ? `，当前已绑定密钥库 #${form.credentialRef}` : '' }}。</p></div></div>
           </template>
           <template v-else-if="isObject">
             <div class="form-grid connection-fields">
@@ -476,17 +460,8 @@ async function save(): Promise<void> {
           <p v-if="targetEgressWarning" class="egress-warn" role="alert"><AppIcon name="alert" :size="15" /><span>{{ targetEgressWarning }}</span></p>
           <p v-else-if="egressNotice" class="egress-notice">出站策略列表读取失败（{{ egressNotice }}），已使用默认策略。</p>
 
-          <details v-if="!isObject" class="advanced"><summary>增量同步设置</summary><div class="switch-field"><span>增量同步</span><BaseSwitch :model-value="form.syncEnabled" label="启用增量同步" @change="(v: boolean) => (form.syncEnabled = v)" /><em>{{ form.syncEnabled ? '已启用' : '未启用' }}</em></div><div v-if="form.syncEnabled" class="form-grid advanced-fields"><BaseInput v-if="!isHttp" v-model="form.syncTable" label="同步表名" placeholder="orders" /><BaseInput v-model="form.cursorFields" label="游标字段" placeholder="updated_at,id" /><BaseInput v-model="form.pageSize" label="每批数量" placeholder="200" /></div></details>
-          <details v-if="!isHttp && !isObject" class="advanced">
-            <summary>智能体自主查询（只读）</summary>
-            <label class="check"><input v-model="form.freeQueryEnabled" type="checkbox" />允许智能体自主查询该库</label>
-            <p class="field-hint">开启后智能体可先查看表清单与字段，再执行单条只读 SELECT。服务端强制只读、禁止系统表，并按下面上限截断。</p>
-            <div v-if="form.freeQueryEnabled" class="form-grid advanced-fields">
-              <BaseInput v-model="form.freeQueryMaxRows" label="行数上限" placeholder="200（最大 500）" />
-              <BaseInput v-model="form.freeQueryTimeout" label="超时（秒）" placeholder="10（最大 30）" />
-              <label class="field wide"><span>禁止访问的表（可选）</span><textarea v-model="form.blockedTables" rows="2" placeholder="users, public.credentials"></textarea><small class="field-hint">逗号或换行分隔，支持 table 或 schema.table；建议把账号、凭据、审计等敏感表列进来。</small></label>
-            </div>
-          </details>
+
+
         </template>
 
         <template v-else>
@@ -499,17 +474,11 @@ async function save(): Promise<void> {
               <template v-else><dt>连接地址</dt><dd class="mono">{{ form.host }}:{{ form.port }}/{{ form.database }}</dd><dt>登录账号</dt><dd>{{ form.username }}</dd></template>
               <dt>凭据</dt><dd>{{ form.password.trim() ? '将新建密钥库凭据' : form.credentialRef ? `密钥库 #${form.credentialRef}` : '未配置' }}</dd>
               <dt>出站策略</dt><dd>{{ currentPolicy?.label || '允许出站（默认）' }}{{ policyNetworks.length ? `（放行 ${policyNetworks.join('、')}）` : '' }}</dd>
-              <dt v-if="!isObject">增量同步</dt><dd v-if="!isObject">{{ form.syncEnabled ? '已启用' : '未启用' }}</dd>
-              <dt v-if="!isHttp && !isObject">智能体自主查询</dt><dd v-if="!isHttp && !isObject">{{ form.freeQueryEnabled ? `已开启（上限 ${form.freeQueryMaxRows} 行 / ${form.freeQueryTimeout} 秒）` : '未开启' }}</dd>
+
             </dl>
           </div>
           <div class="note test-note"><span class="status-dot" /><div><b>先测试，再保存</b><p>连接测试不会保存配置，测试用的临时凭据会自动删除。</p></div></div>
         </template>
-        <div v-if="stage !== 'connector'" class="test-bar">
-          <BaseButton :loading="testing" @click="runTest">连接测试</BaseButton>
-          <span v-if="testResult" :class="['test-result', { ok: testResult.ok }]">{{ testResult.text }}</span>
-          <span v-else class="test-hint">只探测连通性，不保存数据源</span>
-        </div>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
       </section>
     </div>
@@ -519,7 +488,7 @@ async function save(): Promise<void> {
       <template v-else>
         <BaseButton v-if="stage === 'connection'" @click="stage = 'connector'">上一步</BaseButton>
         <BaseButton v-else @click="stage = 'connection'">返回修改</BaseButton>
-        <BaseButton :loading="testing" @click="runTest">连接测试</BaseButton>
+        <BaseButton v-if="stage === 'connection'" :loading="testing" @click="runTest">连接测试</BaseButton>
         <BaseButton v-if="stage === 'connection'" type="primary" :disabled="!selected.ready" @click="next">下一步</BaseButton>
         <BaseButton v-else type="primary" :loading="saving" @click="save">保存</BaseButton>
       </template>
@@ -535,7 +504,10 @@ async function save(): Promise<void> {
 .steps button span { grid-row: 1 / 3; width: 24px; height: 24px; display: grid; place-items: center; border: 1px solid var(--line-hi); border-radius: 50%; font: 11px var(--font-mono); }
 .steps button.active span { border-color: var(--acc); background: var(--acc); color: #0e1117; }.steps button.done span { border-color: var(--ok); color: var(--ok); }
 .steps b { font-size: 12.5px; font-weight: 500; }.steps small { font-size: 11px; color: var(--txt-3); }
-.content > header { margin-bottom: 20px; }.content h3 { font-size: 16px; font-weight: 500; }.content header p { margin-top: 4px; color: var(--txt-3); font-size: 12.5px; }
+.wizard-content { min-width: 0; overflow-wrap: anywhere; }
+.wizard-content > header { margin-bottom: 20px; }
+.wizard-content h3 { font-size: 16px; font-weight: 600; color: var(--txt-strong); }
+.wizard-content header p { margin-top: 4px; color: var(--txt-2); font-size: 12.5px; }
 .connector-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .connector { min-height: 80px; display: flex; align-items: center; gap: 12px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel-2); color: var(--txt-2); text-align: left; cursor: pointer; transition: border-color 150ms ease, background 150ms ease; }
 .connector:hover:not(:disabled) { border-color: var(--line-hi); background: var(--raised); }.connector.selected { border-color: rgba(102,163,255,.55); background: var(--acc-12); color: var(--acc); }.connector:disabled { cursor: not-allowed; opacity: .5; }
@@ -554,6 +526,6 @@ async function save(): Promise<void> {
 .advanced { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }.advanced summary { color: var(--txt-2); font-size: 12.5px; cursor: pointer; }.check { display: flex; align-items: center; gap: 8px; margin-top: 12px; color: var(--txt-2); font-size: 12.5px; }.check input { accent-color: var(--acc); }.advanced-fields { margin-top: 12px; }
 .review { padding: 20px; border: 1px solid var(--line-hi); border-radius: 12px; background: var(--panel-2); }.review-title { display: flex; align-items: center; gap: 12px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }.review-title > span:last-child { display: flex; flex-direction: column; }.review dl { display: grid; grid-template-columns: 112px 1fr; gap: 12px 20px; margin-top: 16px; font-size: 12.5px; }.review dt { color: var(--txt-3); }.review dd { min-width: 0; overflow-wrap: anywhere; color: var(--txt-strong); }
 .status-dot { width: 8px; height: 8px; margin-top: 5px; flex: none; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px var(--ok-bg); }.error { margin-top: 16px; padding: 10px 12px; border: 1px solid rgba(242,119,122,.25); border-radius: 8px; background: var(--sev-bg); color: var(--sev); font-size: 12px; }
-.test-bar { display: flex; align-items: center; gap: 12px; margin-top: 16px; flex-wrap: wrap; }.test-result { font-size: 12px; color: var(--sev); }.test-result.ok { color: var(--ok); }.test-hint { color: var(--txt-3); font-size: 11.5px; }
+.test-result.ok { color: var(--ok); }.test-hint { color: var(--txt-3); font-size: 11.5px; }
 @media (max-width: 760px) { .wizard { grid-template-columns: 1fr; }.steps { display: flex; padding: 0 0 12px; border-right: 0; border-bottom: 1px solid var(--line); }.steps button { min-height: 52px; grid-template-columns: 24px 1fr; }.steps small { display: none; }.connector-grid, .form-grid { grid-template-columns: 1fr; } }
 </style>

@@ -47,7 +47,7 @@ def _grant_count(engine, ks_id: int) -> int:  # noqa: ANN001
         ), {"u": OWNER_UID, "k": ks_id}).scalar() or 0)
 
 
-def test_create_knowledge_set_grants_owner(kingbase_engine, sessionmaker_) -> None:  # noqa: ANN001
+def test_create_knowledge_set_requires_role_grant(kingbase_engine, sessionmaker_) -> None:  # noqa: ANN001
     from backend.core.modules.knowledge.service import KnowledgeService
 
     svc = KnowledgeService()
@@ -60,16 +60,7 @@ def test_create_knowledge_set_grants_owner(kingbase_engine, sessionmaker_) -> No
     finally:
         session.close()
 
-    assert _grant_count(kingbase_engine, ks_id) == 1
-
-    # 幂等：重复授权不产生第二条 ACTIVE 授权
-    session2 = sessionmaker_()
-    try:
-        svc._grant_owner(session2, OWNER_UID, ks_id, created_by=OP)
-        session2.commit()
-    finally:
-        session2.close()
-    assert _grant_count(kingbase_engine, ks_id) == 1
+    assert _grant_count(kingbase_engine, ks_id) == 0
 
 
 # ---- 3. delivery.rescan 补投 ----------------------------------------------

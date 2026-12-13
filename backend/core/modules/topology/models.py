@@ -66,6 +66,34 @@ class GraphRelationSource(TopologyBase):
     updated_by: Mapped[str] = mapped_column(default="system")
 
 
+class GraphWebhookSource(TopologyBase):
+    """graph_webhook_source（M4-82）：推送接入配置（每个上游一种格式映射）。
+
+    code：推送 URL 路径段（POST /api/v1/ingest/graph/{code}）；token：Bearer 凭证；
+    mapping_json：任意 JSON 载荷的行提取与字段映射
+    （path/from_field/to_field/type_field/type/asset_type/environment）。
+    只存配置；上游推什么格式由映射决定，平台零改造成本接入新上游。
+    """
+
+    __tablename__ = "graph_webhook_source"
+
+    webhook_source_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    public_id: Mapped[str] = mapped_column(String(26), unique=True)
+    name: Mapped[str] = mapped_column(String(128), unique=True)
+    code: Mapped[str] = mapped_column(String(64), unique=True)
+    token: Mapped[str] = mapped_column(String(128))
+    mapping_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    last_payload_json: Mapped[dict | None] = mapped_column(JSON)
+    publish: Mapped[bool] = mapped_column(Boolean, default=False)
+    status: Mapped[str] = mapped_column(String(16), default="ACTIVE")
+    revision: Mapped[int] = mapped_column(BigInteger, default=1)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    created_by: Mapped[str] = mapped_column(default="system")
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow)
+    updated_by: Mapped[str] = mapped_column(default="system")
+
+
+
 class GraphConnection(TopologyBase):
     """graph_connection（M4-14）：Neo4j 连接配置；密码只在 credential 表。"""
 

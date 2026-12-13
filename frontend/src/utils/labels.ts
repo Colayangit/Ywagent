@@ -418,6 +418,8 @@ export const EVENT_CODE_LABELS: Record<string, string> = {
   knowledge_set_updated: '修改知识集',
   knowledge_set_deleted: '删除知识集',
   assistant_config_deleted: '删除智能体配置',
+  assistant_config_disabled: '下架智能体',
+  assistant_config_enabled: '启用智能体',
   knowledge_set_member_added: '知识集新增成员',
   knowledge_set_member_removed: '知识集移除成员',
   knowledge_case_ingested: '案例入库',

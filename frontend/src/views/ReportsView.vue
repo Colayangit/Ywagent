@@ -140,7 +140,6 @@ function fmtValue(r: ReportResultDto | null): string {
   <div class="reports">
     <header class="page-head">
       <div>
-        <p class="page-kicker">分析 · REPORTS</p>
         <h2 class="page-title">报表分析</h2>
         <p class="hint">窗口最长 366 天。</p>
       </div>

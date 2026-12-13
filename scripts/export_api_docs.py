@@ -131,6 +131,8 @@ def cn_summary(op: dict) -> str:
 
 
 def param_type(sch: dict) -> str:
+    if any(item.get("const") == "*" for item in sch.get("anyOf", [])):
+        return 'array 或 `"*"`'
     t = sch.get("type")
     if not t:
         for key in ("anyOf", "oneOf", "allOf"):

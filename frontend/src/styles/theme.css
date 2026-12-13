@@ -11,68 +11,75 @@
      虹彩紫 Iris        #8980AA   环境反射
      翡翠绿 Jade        #7ACDB0   健康状态
      ────────────────────────────────────────────────────────── */
-  --obsidian: #080b10;
-  --pearl: #181e28;
-  --pearl-deep: #10151d;
-  --silver: #bbbccb;
-  --mist: #91a8cc;
-  --iris: #8980aa;
-  --jade: #7acdb0;
+  --obsidian: #0f172a;
+  --pearl: #1b2336;
+  --pearl-deep: #141c2e;
+  --silver: #94a3b8;
+  --mist: #22c55e;
+  --iris: #7dd3fc;
+  --jade: #34d399;
 
   /* 中性面（近实色阅读面 + 玻璃浮层分离：表格/正文不再透底，保证可读性） */
   --bg: var(--obsidian);
-  --stage: var(--obsidian);
-  --canvas: #0d121a;
-  --sidebar: rgba(20, 26, 36, 0.86);
-  --panel: #111722;
-  --panel-2: rgba(255, 255, 255, 0.045);
-  --raised: rgba(255, 255, 255, 0.075);
-  --active: rgba(255, 255, 255, 0.1);
-  --line: rgba(187, 188, 203, 0.09);
-  --line-hi: rgba(187, 188, 203, 0.15);
-  --glass-line: rgba(187, 188, 203, 0.17);
-  --glass-line-soft: rgba(187, 188, 203, 0.1);
+  --stage: #070b16;
+  --canvas: #0e1526;
+  --sidebar: rgba(15, 23, 42, 0.88);
+  --panel: #1b2336;
+  --panel-2: rgba(125, 170, 255, 0.06);
+  --raised: rgba(125, 170, 255, 0.10);
+  --active: rgba(34, 197, 94, 0.14);
+  --line: rgba(148, 163, 184, 0.14);
+  --line-hi: rgba(148, 163, 184, 0.24);
+  --glass-line: rgba(34, 197, 94, 0.22);
+  --glass-line-soft: rgba(148, 163, 184, 0.12);
 
   /* 文字（珍珠墨色四档，带一点冷银） */
-  --txt: #e9ecf2;
-  --txt-strong: #d8deea;
-  --txt-2: #a7b0c1;
-  --txt-3: #7b8497;
+  --txt: #f8fafc;
+  --txt-strong: #ffffff;
+  --txt-2: #a9b6cd;
+  --txt-3: #74839e;
 
   /* 品牌强调色（雾霭蓝 + 珍珠银金属渐变，不用高饱和亮蓝） */
   --acc: var(--mist);
-  --acc-2: #b9c6da;
-  --acc-grad: linear-gradient(135deg, #c6ccd9 0%, #93a2b8 48%, #a49ec1 100%);
-  --acc-12: rgba(145, 168, 204, 0.14);
-  --acc-rgb: 145, 168, 204;
+  --acc-2: #4ade80;
+  --acc-grad: linear-gradient(135deg, #22c55e 0%, #0ea470 100%);
+  --acc-12: rgba(34, 197, 94, 0.13);
+  --acc-rgb: 34, 197, 94;
 
   /* 语义色（仅业务状态） */
-  --sev: #e5867f;
-  --sev-bg: rgba(229, 134, 127, 0.14);
-  --warn: #d5a866;
-  --warn-bg: rgba(213, 168, 102, 0.13);
+  --sev: #fb7185;
+  --sev-bg: rgba(251, 113, 133, 0.14);
+  --warn: #fbbf24;
+  --warn-bg: rgba(251, 191, 36, 0.12);
   --ok: var(--jade);
-  --ok-bg: rgba(122, 205, 176, 0.13);
-  --na: #7b8497;
-  --na-bg: rgba(123, 132, 151, 0.14);
+  --ok-bg: rgba(52, 211, 153, 0.14);
+  --na: #74839e;
+  --na-bg: rgba(116, 131, 158, 0.16);
 
-  --focus: rgba(145, 168, 204, 0.7);
+  --focus: rgba(34, 197, 94, 0.65);
+
+  /* 家族 token（构建期把组件内深色硬编码映射到这些变量，浅色主题自动生效） */
+  --hl-rgb: 255, 255, 255;      /* 高光族：深底=白雾 */
+  --line-rgb: 148, 163, 184;    /* 线族 */
+  --shade-rgb: 0, 0, 0;         /* 阴影族 */
+  --ink-surface: var(--pearl);
+  --ink-rgb: 17, 24, 39;        /* 低亮度 rgba 底的语义色（深=深蓝面） */  /* 深色 hex 底的语义面（深=深色，浅=白面） */
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
 
   /* 阴影与内高光（黑珍珠：接触阴影 + 环境阴影 + 银边） */
-  --e1: 0 1px 2px rgba(0, 0, 0, 0.34), 0 6px 18px rgba(0, 0, 0, 0.26);
-  --e2: 0 1px 3px rgba(0, 0, 0, 0.38), 0 14px 34px rgba(0, 0, 0, 0.32);
-  --e3: 0 2px 6px rgba(0, 0, 0, 0.42), 0 26px 58px rgba(0, 0, 0, 0.5);
+  --e1: 0 1px 2px rgba(0, 0, 0, 0.35), 0 4px 14px rgba(0, 0, 0, 0.22);
+  --e2: 0 2px 6px rgba(0, 0, 0, 0.38), 0 12px 30px rgba(0, 0, 0, 0.3);
+  --e3: 0 4px 12px rgba(0, 0, 0, 0.42), 0 24px 56px rgba(0, 0, 0, 0.45);
   --edge: inset 0 1px 0 rgba(255, 255, 255, 0.07);
   --edge-strong: inset 0 1px 0 rgba(255, 255, 255, 0.13), inset 0 0 0 1px rgba(187, 188, 203, 0.04);
 
   /* 液态玻璃材质 token（兼容既有组件引用） */
-  --blur: 22px;
-  --glass-bg: rgba(22, 28, 39, 0.82);
-  --glass-border: rgba(187, 188, 203, 0.16);
-  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.11);
+  --blur: 10px;
+  --glass-bg: rgba(20, 28, 46, 0.9);
+  --glass-border: rgba(148, 163, 184, 0.2);
+  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.08);
   --glass-shadow: var(--e2);
-  --rail-bg: rgba(17, 22, 31, 0.78);
+  --rail-bg: rgba(17, 24, 39, 0.92);
   --float-bg: rgba(20, 26, 36, 0.88);
 
   /* 表格密度（珍珠玻璃口径） */
@@ -400,6 +407,7 @@ select {
   color: var(--txt);
   font-family: var(--font-ui);
   font-size: 12.5px;
+  box-sizing: border-box;
   transition: border-color 180ms var(--ease), box-shadow 180ms var(--ease),
     background 180ms var(--ease);
 }
@@ -445,6 +453,24 @@ select optgroup {
 }
 
 /* 复选/单选：品牌色 */
+input[type="text"],
+input[type="password"],
+input[type="number"],
+input[type="search"],
+input[type="date"],
+input[type="datetime-local"],
+input[type="email"],
+select {
+  height: 32px;
+  padding: 0 10px;
+  line-height: 30px;
+  margin: 0;
+}
+textarea {
+  padding: 8px 10px;
+  line-height: 1.55;
+  resize: vertical;
+}
 input[type="checkbox"],
 input[type="radio"] {
   accent-color: var(--acc);

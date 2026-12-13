@@ -10,7 +10,9 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Query
 
+from backend.core.modules.authorization.service import AuthorizationService
 from backend.core.modules.metric.service import MetricService
+from backend.shared.common.errors import ApiError
 from backend.shared.persistence.base import transactional
 from backend.shared.security.deps import AuthContext, require_permission
 
@@ -63,8 +65,13 @@ def query_metric(
     def _run() -> dict:
         from backend.shared.persistence.base import current_session
 
+        session = current_session()
+        scope = AuthorizationService.explicit_resource_scope(session, user.user_id, "ASSET")
+        if scope is not None and int(asset_id) not in scope:
+            raise ApiError("AUTH-1403", details={
+                "reason": "asset_scope", "asset_id": asset_id})
         return _svc.query(
-            current_session(), metric_id=metric_id, asset_id=asset_id,
+            session, metric_id=metric_id, asset_id=asset_id,
             start=start_dt, end=end_dt, max_points=max_points,
         )
 

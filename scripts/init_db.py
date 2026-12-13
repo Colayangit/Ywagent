@@ -263,9 +263,11 @@ def main(argv: list[str] | None = None) -> int:
 
     loaded = load_env_file(Path(args.env_file))
     print(f"env file: {args.env_file}（载入 {loaded} 项，已存在的环境变量优先）")
-    for name in ("OPS_DB_DSN", "OPS_REDIS_URL", "OPS_MINIO_ENDPOINT", "OPS_NEO4J_URI", "OPS_MILVUS_URI"):
+    for name in ("OPS_DB_DSN", "OPS_REDIS_URL", "OPS_MINIO_ENDPOINT", "OPS_MILVUS_URI",
+                 "OPS_NEO4J_URI"):
         state = "已配置" if os.environ.get(name, "").strip() else "未配置"
-        print(f"  - {name}: {state}")
+        suffix = "（可选，可留空）" if name == "OPS_NEO4J_URI" else ""
+        print(f"  - {name}: {state}{suffix}")
 
     dsn = os.environ.get("OPS_DB_DSN", "").strip()
     if not dsn:

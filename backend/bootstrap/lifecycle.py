@@ -6,7 +6,7 @@
     3  init_db_engine         # SQLAlchemy Engine + SELECT 1 —— 失败(且已配置) → FatalBootstrapError 退出非零
     4  init_redis             # 连接池 + PING               —— 失败(且已配置) → FatalBootstrapError 退出非零
     5  init_storage           # MinIO client + bucket 自检  —— 失败 → degraded 继续
-    6  init_graph_driver      # Neo4j driver                —— 失败 → degraded 继续
+    6  init_graph_driver      # Neo4j driver（可选组件）      —— 未配置 → disabled；配置了连不上 → degraded 继续
     7  init_vector_store      # Milvus 集合自检             —— 失败 → degraded 继续
     8  init_model_registry    # 模型服务探测（LLM base_url） —— 失败 → degraded 继续
     9~15 build_engines / register_rule_operators / register_task_contracts /
@@ -52,12 +52,19 @@ class BootstrapResult:
 
     @property
     def degraded(self) -> list[str]:
-        return sorted(n for n, c in self.components.items() if c.status != "ok")
+        """真正故障的组件；disabled 是「未启用」而非故障，不计入。"""
+        return sorted(n for n, c in self.components.items() if c.status == "degraded")
+
+    @property
+    def disabled(self) -> list[str]:
+        return sorted(n for n, c in self.components.items() if c.status == "disabled")
 
     def mark(self, state: ComponentState) -> None:
         self.components[state.name] = state
         if state.status == "ok":
             logger.info("component %s ready", state.name)
+        elif state.status == "disabled":
+            logger.info("component %s disabled: %s", state.name, state.detail)
         else:
             logger.warning("component %s %s: %s", state.name, state.status, state.detail)
 
@@ -141,26 +148,112 @@ def init_storage(settings: Settings, result: BootstrapResult) -> None:
 # 步骤 6：Neo4j
 # ---------------------------------------------------------------------------
 
-def init_graph_driver(settings: Settings, result: BootstrapResult) -> None:
-    """Neo4j driver（懒连接）+ connectivity 探测。"""
-    if not settings.neo4j_uri:
-        result.mark(ComponentState("neo4j", "degraded", "未配置 OPS_NEO4J_URI"))
-        return
+def _db_graph_uri() -> tuple[str, str] | None:
+    """库内默认图数据库连接（页面「数据源管理 → 图数据库」）。
+
+    未配置 OPS_NEO4J_URI 时回落到这里：图数据库是可选组件，
+    允许只在前端登记连接。未迁移 / 无默认连接返回 None。
+    只读连接清单，不解密凭据——健康探测只需要 URI。
+    """
     try:
-        # Neo4j 可达性探测：bolt 端口 TCP 连通（零额外依赖）；bolt 会话在 graph 引擎落地时接入（TODO M1）。
+        from backend.core.modules.topology.connection import GraphConnectionService
+
+        rows = GraphConnectionService().list_connections()
+    except Exception:  # noqa: BLE001 —— 未迁移/库不可达时视为未配置，不阻断启动
+        return None
+    default = next(
+        (r for r in rows if r.get("is_default") and r.get("status") == "ACTIVE"), None)
+    if default is None:
+        return None
+    uri = str(default.get("uri") or "").strip()
+    if not uri:
+        return None
+    return uri, f"connection={default.get('public_id') or '-'}"
+
+
+def init_graph_driver(settings: Settings, result: BootstrapResult) -> None:
+    """Neo4j driver（可选组件，懒连接）+ connectivity 探测。
+
+    - 环境变量未配置且库内无默认连接 → disabled（不是故障，不影响 /healthz）；
+    - 已配置（env 或前端登记）但不可达 → degraded，继续启动；
+    - 图数据库只影响图谱/根因证据能力，缺失时其余功能照常可用。
+    """
+    uri = settings.neo4j_uri
+    source = "OPS_NEO4J_URI"
+    if not uri:
+        db_graph = _db_graph_uri()
+        if db_graph is None:
+            result.mark(ComponentState(
+                "neo4j", "disabled",
+                "未配置（可选组件）：可在「数据源管理 → 图数据库」新增连接后启用图谱能力"))
+            return
+        uri, source = db_graph
+    try:
+        # Neo4j 可达性探测：TCP 端口连通（零额外依赖）；bolt/http 均支持。
         import socket as _socket
         from urllib.parse import urlparse
 
-        u = urlparse(settings.neo4j_uri)
-        host, port = u.hostname or "", u.port or 7687
+        u = urlparse(uri)
+        scheme = (u.scheme or "").lower()
+        host = u.hostname or ""
+        if u.port:
+            port = u.port
+        elif scheme == "http":
+            port = 80
+        elif scheme == "https":
+            port = 443
+        else:
+            port = 7687
         if not host:
-            raise ValueError(f"neo4j uri 无主机: {settings.neo4j_uri}")
+            raise ValueError(f"neo4j uri 无主机: {uri}")
         with _socket.create_connection((host, port), timeout=5):
-            result.mark(ComponentState("neo4j", "ok", client=settings.neo4j_uri))
+            result.mark(ComponentState("neo4j", "ok", detail=f"source={source}", client=uri))
     except NotImplementedError as exc:
-        result.mark(ComponentState("neo4j", "degraded", str(exc)))
+        result.mark(ComponentState("neo4j", "degraded", f"{exc}（source={source}）"))
     except Exception as exc:  # noqa: BLE001
-        result.mark(ComponentState("neo4j", "degraded", str(exc)[:120]))
+        result.mark(ComponentState(
+            "neo4j", "degraded", f"{str(exc)[:100]}（source={source}）"))
+
+
+# 运行期自愈：在页面补建/删除默认图库连接后，/healthz 不必等重启。
+_GRAPH_REFRESH_INTERVAL_S = 30.0
+_last_graph_refresh: float = 0.0
+
+
+def refresh_graph_component(result: BootstrapResult, settings: Settings) -> bool:
+    """运行期校正 neo4j 组件状态（≤1 次/30 秒；env 显式配置时不介入）。
+
+    - 页面新增默认连接 → 从 disabled/degraded 重新探测为 ok；
+    - 默认连接被删除 → 回到 disabled（不是故障）；
+    - 默认连接地址变化 → 按新地址重探。
+    返回状态是否发生变化。
+    """
+    global _last_graph_refresh
+
+    comp = result.components.get("neo4j")
+    if comp is None or settings.neo4j_uri:
+        return False
+    now = time.monotonic()
+    if now - _last_graph_refresh < _GRAPH_REFRESH_INTERVAL_S:
+        return False
+    _last_graph_refresh = now
+
+    db_graph = _db_graph_uri()
+    if db_graph is None:
+        if comp.status in ("ok", "degraded"):
+            comp.status = "disabled"
+            comp.detail = (
+                "未配置（可选组件）：可在「数据源管理 → 图数据库」新增连接后启用图谱能力")
+            return True
+        return False
+
+    if comp.status == "ok" and comp.client == db_graph[0]:
+        return False
+
+    before = (comp.status, comp.detail)
+    init_graph_driver(settings, result)
+    after = result.components.get("neo4j")
+    return after is not None and (after.status, after.detail) != before
 
 
 # ---------------------------------------------------------------------------
@@ -173,7 +266,10 @@ def init_vector_store(settings: Settings, result: BootstrapResult) -> None:
     pymilvus 3.x 推荐 MilvusClient；连不上/超时按 01 §5 降级，不阻断启动。
     """
     if not settings.milvus_uri:
-        result.mark(ComponentState("milvus", "degraded", "未配置 OPS_MILVUS_URI"))
+        result.mark(ComponentState(
+            "milvus", "disabled",
+            "未配置（可选组件）：知识检索降级关键词匹配；"
+            "可在 .env 配置 OPS_MILVUS_URI 启用向量检索"))
         return
     client: Any = None
     try:
@@ -288,8 +384,9 @@ def init_model_registry(settings: Settings, result: BootstrapResult,
             source = "model_route"
     if not base_url:
         result.mark(ComponentState(
-            "llm", "degraded",
-            "未配置 OPS_LLM_BASE_URL，且库内无已启用的默认 CHAT 路由"))
+            "llm", "disabled",
+            "未配置（可选组件）：可在「模型配置」页新增模型与路由后启用对话能力；"
+            "配置后无需重启，运行期自动探测"))
         return
     try:
         ok, detail = _probe_llm_models(

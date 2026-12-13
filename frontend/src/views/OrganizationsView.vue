@@ -18,6 +18,10 @@ import {
   type AdminRow,
 } from '@/api/endpoints'
 
+import { useActionConfirm } from '@/composables/useActionConfirm'
+
+const ask = useActionConfirm()
+
 const toast = useToastStore()
 
 const orgs = ref<AdminRow[]>([])
@@ -135,7 +139,7 @@ async function save(): Promise<void> {
 }
 
 async function remove(row: AdminRow): Promise<void> {
-  if (!window.confirm(`删除组织「${row.name}」？存在子组织或成员时后端会拒绝。`)) return
+  if (!(await ask(`删除组织「${row.name}」？`, '存在子组织或成员时后端会拒绝。', '删除组织', true))) return
   try {
     await deleteOrg(Number(row.orgId))
     toast.success('组织已删除')
@@ -150,9 +154,8 @@ async function remove(row: AdminRow): Promise<void> {
   <div class="page">
     <header class="page-head">
       <div>
-        <p class="page-kicker">系统配置 · 组织树</p>
         <h1 class="page-title">组织管理</h1>
-              </div>
+      </div>
       <div class="head-actions">
         <BaseButton @click="load">刷新</BaseButton>
         <BaseButton type="primary" @click="beginCreate()">新建根组织</BaseButton>

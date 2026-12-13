@@ -28,6 +28,7 @@ ADMIN_USER="admin"
 ADMIN_PASSWORD=""
 WITH_DEPS=0
 WITH_DB=0
+WITH_GRAPH=0
 CREATE_DB=0
 SKIP_FRONTEND=0
 SKIP_NGINX=0
@@ -45,8 +46,11 @@ MINIO_SECRET_KEY=""
 NEO4J_URI=""
 NEO4J_PASSWORD=""
 MILVUS_URI=""
-EGRESS_ALLOW='{"DATASOURCE":["192.168.0.0/16","10.0.0.0/8"],"model":["192.168.0.0/16","10.0.0.0/8"]}'
-EGRESS_INTERNAL_HOSTS="127.0.0.1,localhost"
+EGRESS_ALLOW='{"DATASOURCE":["192.168.0.0/16","10.0.0.0/8","127.0.0.1/32","::1/128"],"model":["192.168.0.0/16","10.0.0.0/8"],"NOTIFY":["192.168.0.0/16","10.0.0.0/8"]}'
+# 平台内部组件主机【拒绝清单】（不是放行清单）：命中即拒绝所有出站连接。
+# 默认留空——现场常见「系统库与业务库同实例、不同库」，且平台可能与本机数据库同机；
+# 拦住平台主库本体靠后端 DSN 实例级校验（同一实例+同一库才拒，不同库放行）。
+EGRESS_INTERNAL_HOSTS=""
 
 PG_PASSWORD=""
 
@@ -77,7 +81,8 @@ usage() {
   --python PATH           指定 python3.11+ 解释器（默认自动探测）
 
 组件
-  --with-deps             用 docker compose 起 Redis/MinIO/Neo4j/Milvus
+  --with-deps             用 docker compose 起 Redis/MinIO/Milvus（Neo4j 默认不启动）
+  --with-graph            同时起 Neo4j（可选组件；不启动也可用，稍后可在页面配置连接）
   --with-db               额外起 PostgreSQL 16（compose profile=db，端口 15432）
   --create-db             目标库不存在时自动 CREATE DATABASE（PG/金仓，需建库权限；--with-db 默认开启）
   --db-dsn DSN            业务库 DSN（不填则交互询问）
@@ -85,10 +90,12 @@ usage() {
   --minio-endpoint URL    MinIO（默认 http://127.0.0.1:19000）
   --minio-access-key K    MinIO Access Key（默认 ywops）
   --minio-secret-key K    MinIO Secret Key（默认 ywops-minio-2026）
-  --neo4j-uri URI         默认 bolt://127.0.0.1:17687
-  --neo4j-password P      默认 ywops-neo4j-2026
+  --neo4j-uri URI         可选，如 bolt://127.0.0.1:17687（不填则留空，页面里再配）
+  --neo4j-password P      可选，与 --neo4j-uri 配套
   --milvus-uri URI        默认 http://127.0.0.1:19530
-  --egress-allow JSON     出站白名单（默认放行 10/8 与 192.168/16）
+  --egress-allow JSON     出站白名单（默认放行 10/8、192.168/16 与回环）
+  --egress-internal-hosts H
+                          平台内部组件主机【拒绝清单】，逗号分隔（默认空）
 
 管理员与安装范围
   --admin-username NAME   默认 admin
@@ -113,6 +120,7 @@ while [ $# -gt 0 ]; do
     --server-name)          SERVER_NAME="${2:?}"; shift 2 ;;
     --python)               PYTHON_BIN="${2:?}"; shift 2 ;;
     --with-deps)            WITH_DEPS=1; shift ;;
+    --with-graph)           WITH_GRAPH=1; WITH_DEPS=1; shift ;;
     --with-db)              WITH_DB=1; WITH_DEPS=1; CREATE_DB=1; shift ;;
     --create-db)            CREATE_DB=1; shift ;;
     --db-dsn)               DB_DSN="${2:?}"; shift 2 ;;
@@ -124,6 +132,7 @@ while [ $# -gt 0 ]; do
     --neo4j-password)       NEO4J_PASSWORD="${2:?}"; shift 2 ;;
     --milvus-uri)           MILVUS_URI="${2:?}"; shift 2 ;;
     --egress-allow)         EGRESS_ALLOW="${2:?}"; shift 2 ;;
+    --egress-internal-hosts) EGRESS_INTERNAL_HOSTS="${2:?}"; shift 2 ;;
     --admin-username)       ADMIN_USER="${2:?}"; shift 2 ;;
     --admin-password)       ADMIN_PASSWORD="${2:?}"; shift 2 ;;
     --pip-index)            PIP_INDEX="${2:?}"; shift 2 ;;
@@ -244,7 +253,7 @@ copy_source() {
 # ---- 4. 依赖组件 ------------------------------------------------------------
 start_deps() {
   if [ "${WITH_DEPS}" != "1" ]; then
-    log "4/9 跳过依赖组件启动（--with-deps 可自动拉起 Redis/MinIO/Neo4j/Milvus）"
+    log "4/9 跳过依赖组件启动（--with-deps 可自动拉起 Redis/MinIO/Milvus；图库可选，加 --with-graph）"
     return 0
   fi
   log "4/9 启动依赖组件（docker compose）"
@@ -253,6 +262,17 @@ start_deps() {
 
   local compose_file="${APP_DIR}/docker/docker-compose.vm.yml"
   [ -f "${compose_file}" ] || die "找不到 ${compose_file}"
+
+  local profile_args=""
+  if [ "${WITH_DB}" = "1" ]; then
+    profile_args="${profile_args} --profile db"
+  fi
+  if [ "${WITH_GRAPH}" = "1" ]; then
+    profile_args="${profile_args} --profile graph"
+    if [ -n "${NEO4J_PASSWORD}" ]; then
+      export YWOPS_NEO4J_PASSWORD="${NEO4J_PASSWORD}"
+    fi
+  fi
 
   if [ "${WITH_DB}" = "1" ]; then
     local pwfile="${APP_DIR}/.pg-password"
@@ -269,11 +289,16 @@ start_deps() {
         chmod 600 "${pwfile}"
       fi
     fi
-    YWOPS_PG_PASSWORD="${PG_PASSWORD}" run docker compose -f "${compose_file}" --profile db up -d
+    # shellcheck disable=SC2086 —— profile_args 只含固定的 --profile 参数
+    YWOPS_PG_PASSWORD="${PG_PASSWORD}" run docker compose -f "${compose_file}" ${profile_args} up -d
     [ -n "${DB_DSN}" ] || DB_DSN="postgresql+psycopg2://ywops:${PG_PASSWORD}@127.0.0.1:15432/yw_agent"
     log "PostgreSQL 已请求启动；业务库连接串使用 127.0.0.1:15432"
   else
-    run docker compose -f "${compose_file}" up -d
+    # shellcheck disable=SC2086 —— profile_args 只含固定的 --profile 参数
+    run docker compose -f "${compose_file}" ${profile_args} up -d
+  fi
+  if [ "${WITH_GRAPH}" != "1" ]; then
+    log "Neo4j 未启动（可选组件）；需要时加 --with-graph，或部署后在页面「数据源管理 → 图数据库」配置"
   fi
 }
 
@@ -290,9 +315,25 @@ write_env() {
   [ -n "${MINIO_ENDPOINT}" ]   || MINIO_ENDPOINT="http://127.0.0.1:19000"
   [ -n "${MINIO_ACCESS_KEY}" ] || MINIO_ACCESS_KEY="ywops"
   [ -n "${MINIO_SECRET_KEY}" ] || MINIO_SECRET_KEY="ywops-minio-2026"
-  [ -n "${NEO4J_URI}" ]        || NEO4J_URI="bolt://127.0.0.1:17687"
-  [ -n "${NEO4J_PASSWORD}" ]   || NEO4J_PASSWORD="ywops-neo4j-2026"
+  # 图数据库可选：不填就写注释行，避免把「未部署」误当成启动依赖。
+  # 只有显式 --with-graph 时，才默认指向本机 compose 起的 Neo4j。
+  if [ "${WITH_GRAPH}" = "1" ] && [ -z "${NEO4J_URI}" ]; then
+    NEO4J_URI="bolt://127.0.0.1:17687"
+    [ -n "${NEO4J_PASSWORD}" ] || NEO4J_PASSWORD="ywops-neo4j-2026"
+  fi
   [ -n "${MILVUS_URI}" ]       || MILVUS_URI="http://127.0.0.1:19530"
+
+  local neo4j_env=""
+  if [ -n "${NEO4J_URI}" ]; then
+    neo4j_env="OPS_NEO4J_URI=${NEO4J_URI}
+OPS_NEO4J_USER=neo4j
+OPS_NEO4J_PASSWORD=${NEO4J_PASSWORD}"
+  else
+    neo4j_env="# 图数据库可选：未配置。部署后在页面「数据源管理 → 图数据库」新增连接即可启用图谱能力。
+# OPS_NEO4J_URI=bolt://127.0.0.1:17687
+# OPS_NEO4J_USER=neo4j
+# OPS_NEO4J_PASSWORD=change-me"
+  fi
 
   local jwt_secret master_key
   jwt_secret="$(gen_secret)"
@@ -320,9 +361,7 @@ OPS_MINIO_ENDPOINT=${MINIO_ENDPOINT}
 OPS_MINIO_ACCESS_KEY=${MINIO_ACCESS_KEY}
 OPS_MINIO_SECRET_KEY=${MINIO_SECRET_KEY}
 OPS_MINIO_BUCKET=ops-artifacts
-OPS_NEO4J_URI=${NEO4J_URI}
-OPS_NEO4J_USER=neo4j
-OPS_NEO4J_PASSWORD=${NEO4J_PASSWORD}
+${neo4j_env}
 OPS_MILVUS_URI=${MILVUS_URI}
 OPS_JWT_SECRET=${jwt_secret}
 OPS_MASTER_KEY=${master_key}
@@ -542,8 +581,8 @@ main() {
       ask MINIO_ENDPOINT "MinIO 地址" "http://127.0.0.1:19000"
       ask MINIO_ACCESS_KEY "MinIO Access Key" "ywops"
       ask MINIO_SECRET_KEY "MinIO Secret Key" "ywops-minio-2026"
-      ask NEO4J_URI "Neo4j 地址" "bolt://127.0.0.1:17687"
-      ask NEO4J_PASSWORD "Neo4j 口令" "ywops-neo4j-2026"
+      # 图数据库是可选组件，不在这里强制询问；需要时用 --neo4j-uri/--neo4j-password，
+      # 或部署后在页面「数据源管理 → 图数据库」登记连接。
       ask MILVUS_URI "Milvus 地址" "http://127.0.0.1:19530"
     fi
   fi

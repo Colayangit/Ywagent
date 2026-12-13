@@ -254,7 +254,7 @@ def test_contract_datasource_scope(kingbase_engine, cleanup, db, ds, fake_query,
     db.commit()
     uid, token = _token(kingbase_engine)
     AuthorizationService().grant(
-        "USER", uid, "DATA", "DATASOURCE", resource_id=int(ds.datasource_id) + 9999,
+        "ROLE", AuthorizationService().user_role_ids(uid)[0], "DATASOURCE", "DATASOURCE", resource_id=int(ds.datasource_id) + 9999,
         operator=common.CREATOR)
     with pytest.raises(ApiError) as exc:
         contracts.contract_impl("datasource").run_template(
@@ -264,10 +264,14 @@ def test_contract_datasource_scope(kingbase_engine, cleanup, db, ds, fake_query,
 
 
 def test_contract_and_tool_success(kingbase_engine, cleanup, db, ds, fake_query,
-                                   bound, sessionmaker_) -> None:
+                                   bound, sessionmaker_, monkeypatch) -> None:
     code = _create(db, ds, code=_code(), max_rows=2, mask_columns=["name"]).code
     db.commit()
-    _, token = _token(kingbase_engine)
+    uid, token = _token(kingbase_engine)
+    auth = AuthorizationService()
+    auth.grant("ROLE", auth.user_role_ids(uid)[0], "DATASOURCE", "DATASOURCE",
+               resource_id=int(ds.datasource_id), operator=common.CREATOR)
+    common.grant_test_assistant(monkeypatch, uid, ["datasource.sql_template"])
     direct = contracts.contract_impl("datasource").run_template(
         code, {"status": "active"}, token)
     assert direct["row_count"] == 2 and direct["rows"][0]["name"] == "******"

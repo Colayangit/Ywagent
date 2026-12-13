@@ -847,8 +847,14 @@ export function removeKnowledgeSetMember(
 }
 
 /* ---------- 服务授权（用户/角色 × 知识集/工具集/智能体） ---------- */
-export function fetchServiceAuthCatalog(): Promise<ServiceAuthCatalogDto> {
-  return request<ServiceAuthCatalogDto>(`/api/v1/service-authorizations/catalog`)
+export function fetchServiceAuthCatalog(includeAssets = true): Promise<ServiceAuthCatalogDto> {
+  return request<ServiceAuthCatalogDto>(`/api/v1/service-authorizations/catalog?include_assets=${includeAssets}`)
+}
+
+export function fetchRoleAssets() {
+  return request<{ assets: ServiceAuthCatalogDto['resources']['assets']; warning?: string }>(
+    '/api/v1/service-authorizations/assets',
+  )
 }
 
 export function fetchServiceAuthSubjects(
@@ -871,9 +877,13 @@ export function saveServiceAuth(
   subjectType: 'USER' | 'ROLE',
   subjectId: number,
   body: {
-    knowledgeSetIds: number[]
-    toolSetIds: number[]
-    assistantIds: number[]
+    knowledgeSetIds: number[] | '*'
+    toolSetIds: number[] | '*'
+    assistantIds: number[] | '*'
+    datasourceIds?: number[] | '*'
+    assetIds?: string[] | '*'
+    codes?: string[]
+    expectedRevision?: number
   },
 ): Promise<ServiceAuthSaveResultDto> {
   return request<ServiceAuthSaveResultDto>(
@@ -943,6 +953,22 @@ export function deleteAssistantConfig(
   return request<{ configId: number; deleted: boolean }>(
     `/api/v1/assistant/configs/${configId}`,
     { method: 'DELETE' },
+  )
+}
+
+/** 下架已发布智能体：status → DISABLED，保留发布指针（M4-77）。 */
+export function disableAssistantConfig(configId: number): Promise<AssistantConfigDto> {
+  return request<AssistantConfigDto>(
+    `/api/v1/assistant/configs/${configId}/disable`,
+    { method: 'POST', raw: true },
+  )
+}
+
+/** 重新启用已下架智能体：沿用原发布版本。 */
+export function enableAssistantConfig(configId: number): Promise<AssistantConfigDto> {
+  return request<AssistantConfigDto>(
+    `/api/v1/assistant/configs/${configId}/enable`,
+    { method: 'POST', raw: true },
   )
 }
 
@@ -1414,7 +1440,11 @@ export function fetchConversations(page = 1, pageSize = 30): Promise<PageResult<
   return request<PageResult<ConversationSummaryDto>>(`/api/v1/conversations?page=${page}&page_size=${pageSize}`)
 }
 export function fetchConversationMessages(id: string, limit = 100): Promise<ConversationMessageDto[]> {
-  return request<ConversationMessageDto[]>(`/api/v1/conversations/${encodeURIComponent(id)}/messages?limit=${limit}`)
+  return request<Array<ConversationMessageDto & { message_id?: string; created_at?: string }>>(
+    `/api/v1/conversations/${encodeURIComponent(id)}/messages?limit=${limit}`, { raw: true },
+  ).then(rows => rows.map(({ message_id, created_at, ...row }) => ({
+    ...row, messageId: message_id, createdAt: created_at,
+  })))
 }
 
 /* ---- 历史会话留存（管理中心 · audit:read，跨用户只读） ---- */
@@ -1590,6 +1620,18 @@ export function fetchGraphConnections(): Promise<GraphConnectionDto[]> {
   return request<GraphConnectionDto[]>('/api/v1/graph-connections')
 }
 
+export async function deleteAuditLog(logId: number): Promise<void> {
+  await request(`/api/v1/audit-logs/${logId}`, { method: 'DELETE' })
+}
+
+export function deleteAuditLogsBatch(criteria: { start?: string; end?: string; createdBy?: string }): Promise<{ deleted: number }> {
+  return request<{ deleted: number }>('/api/v1/audit-logs/delete-batch', {
+    method: 'POST',
+    body: criteria,
+  })
+}
+
+
 export function createGraphConnection(body: GraphConnectionCreateBody): Promise<GraphConnectionDto> {
   return request<GraphConnectionDto>('/api/v1/graph-connections', { method: 'POST', body })
 }
@@ -1668,4 +1710,55 @@ export function fetchRiskForecasts(params: {
 export function evaluateRiskForecasts(): Promise<RiskEvaluateResultDto> {
   return request<RiskEvaluateResultDto>('/api/v1/risk-forecasts/evaluate', { method: 'POST' })
 }
+interface WebhookRow { webhookSourceId: number; name: string; code: string; publish: boolean; status: string }
 
+
+export function fetchGraphWebhooks(): Promise<{ data: WebhookRow[] }> {
+  return request<{ data: WebhookRow[] }>('/api/v1/topology/webhook-sources')
+}
+
+export function createGraphWebhook(body: {
+  name: string; code: string; mapping: Record<string, unknown>; publish: boolean
+}): Promise<{ data: WebhookRow & { token: string } }> {
+  return request<{ data: WebhookRow & { token: string } }>('/api/v1/topology/webhook-sources', {
+    method: 'POST', body,
+  })
+}
+
+export function deleteGraphWebhook(id: number): Promise<void> {
+  return request(`/api/v1/topology/webhook-sources/${id}`, { method: 'DELETE' })
+}
+
+
+export function fetchGraphWebhookLastPayload(id: number): Promise<{ data: unknown }> {
+  return request<{ data: unknown }>(`/api/v1/topology/webhook-sources/${id}/last-payload`)
+}
+
+export function updateGraphWebhookMapping(id: number, mapping: Record<string, unknown>): Promise<unknown> {
+  return request(`/api/v1/topology/webhook-sources/${id}/mapping`, {
+    method: 'PUT', body: { mapping },
+  })
+}
+
+
+export function suggestWebhookMappingAi(sample: unknown): Promise<{ data: {
+  path: string; from_field: string; to_field: string; type_field: string;
+  type: string; asset_type: string; confidence: string; notes: string;
+  valid: boolean; fields: string[]; rows: number
+} }> {
+  return request('/api/v1/topology/webhook-sources/ai-mapping', {
+    method: 'POST', body: { sample },
+  })
+}
+
+
+export function setDefaultModelRoute(routeId: number): Promise<unknown> {
+  return request(`/api/v1/model-routes/${routeId}/set-default`, { method: 'POST' })
+}
+
+
+export function fetchKnowledgeChunks(docVersionId: string, page: number, size: number) {
+  return request<KnowledgeChunkPageDto>(
+    `/api/v1/knowledge/documents/${encodeURIComponent(docVersionId)}/chunks?page=${page}&page_size=${size}`,
+  )
+}

@@ -31,6 +31,10 @@ import {
 } from '@/api/endpoints'
 import type { CredentialDto } from '@/api/types'
 
+import { useActionConfirm } from '@/composables/useActionConfirm'
+
+const ask = useActionConfirm()
+
 const toast = useToastStore()
 
 const rows = ref<AdminRow[]>([])
@@ -245,7 +249,7 @@ async function revoke(row: AdminRow): Promise<void> {
 
 async function remove(row: AdminRow): Promise<void> {
   const name = String(value(row, 'name') ?? '')
-  if (!window.confirm(`确认删除探针「${name}」？\n\n将同时清理该探针的凭证、上报明细和升级历史，删除后不可恢复。`)) return
+  if (!(await ask(`删除探针「${name}」？`, '将同时清理该探针的凭证、上报明细和升级历史，删除后不可恢复。', '删除探针', true))) return
   try {
     const result = await deleteProbe(idOf(row))
     const deleted = (result.deleted ?? {}) as Record<string, unknown>

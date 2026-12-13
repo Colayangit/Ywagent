@@ -58,6 +58,7 @@ class Settings(BaseSettings):
     jwt_secret: str = "dev-only-jwt-secret-NOT-FOR-PRODUCTION"
     jwt_algorithm: str = "HS256"
     access_token_expire_min: int = 15            # 访问令牌有效期（03 §12）
+    access_token_renew_threshold_min: int = 5    # OPS_ACCESS_TOKEN_RENEW_THRESHOLD_MIN；剩余低于该值时滑动续期
     # 凭据加密主密钥（OPS_MASTER_KEY）。默认值仅供本地开发/测试，不可用于生产环境；
     # 生产从环境受保护文件/现场密钥服务注入（03 §12），不与业务库同存。
     master_key: str = "dev-only-master-key-NOT-FOR-PRODUCTION"

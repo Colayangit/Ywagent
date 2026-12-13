@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import bindparam, delete, func, select, text
 
 from backend.core.modules.audit.service import record
 from backend.core.modules.authorization.models import (
@@ -34,11 +34,13 @@ EVT_SERVICE_GRANT_CHANGED = "authz_service_grant_changed"
 
 # 服务授权（四维授权中的数据/工具/智能体面）允许的组合；FUNCTION 走角色权限码。
 SERVICE_GRANT_TYPES: tuple[tuple[str, str], ...] = (
+    ("DATASOURCE", "DATASOURCE"),
+    ("ASSET", "ASSET"),
     ("DATA", "KNOWLEDGE_SET"),
     ("TOOL", "TOOL_SET"),
     ("ASSISTANT", "ASSISTANT"),
 )
-GRANT_DIMS = ("FUNCTION", "DATA", "TOOL", "ASSISTANT")
+GRANT_DIMS = ("FUNCTION", *(dim for dim, _ in SERVICE_GRANT_TYPES))
 EVT_ROLE_PERM_CHANGED = "authz_role_perm_changed"
 EVT_USER_ROLE_CHANGED = "authz_user_role_changed"
 EVT_ROLE_CHANGED = "authz_role_changed"
@@ -174,94 +176,52 @@ class AuthorizationService:
     def explicit_resource_scope(
         session: Any, user_id: int, resource_type: str,
     ) -> list[int] | None:
-        """某资源类型的显式授权集合（M2 契约数据范围裁剪）。
-
-        - 无任何 ACTIVE 授权行 → None（未配置数据范围，不额外裁剪）；
-        - 存在 resource_id IS NULL 的通配授权 → None（全量放行）；
-        - 否则返回显式授权 id 列表（升序去重）。
-        """
-        rows = session.execute(
-            select(ResourceGrant.resource_id).where(
-                ResourceGrant.subject_type == "USER",
-                ResourceGrant.subject_id == int(user_id),
-                ResourceGrant.resource_type == resource_type,
-                ResourceGrant.status == "ACTIVE",
+        """无授权返回空集合，仅有效角色的显式通配返回 None。"""
+        dimension = next((dim for dim, kind in SERVICE_GRANT_TYPES if kind == resource_type), None)
+        if not dimension:
+            return []
+        now = utcnow()
+        grants = session.scalars(
+            select(ResourceGrant.resource_id)
+            .join(SysRole, SysRole.role_id == ResourceGrant.subject_id)
+            .join(SysUserRole, SysUserRole.role_id == SysRole.role_id)
+            .where(
+                SysUserRole.user_id == int(user_id), SysRole.status == "ACTIVE",
+                ResourceGrant.subject_type == "ROLE", ResourceGrant.status == "ACTIVE",
+                ResourceGrant.grant_dim == dimension, ResourceGrant.resource_type == resource_type,
+                ResourceGrant.valid_from.is_(None) | (ResourceGrant.valid_from <= now),
+                ResourceGrant.valid_to.is_(None) | (ResourceGrant.valid_to > now),
             )
         ).all()
-        if not rows or any(r[0] is None for r in rows):
-            return None
-        return sorted({int(r[0]) for r in rows})
+        return None if None in grants else sorted(set(grants))
 
     @staticmethod
     def granted_resource_ids(
         session: Any, user_id: int, resource_type: str, resource_ids: list[int],
     ) -> list[int]:
-        """数据维度裁剪（AC-02，06 §3.10）：resource_ids ∩ 主体 ACTIVE 授权。
-
-        - resource_id NULL = 通配（该 resource_type 全量放行）；
-        - 仅统计 USER 主体（ROLE 授权经 resolve_snapshot 权限码维度，不走本方法）。
-        返回入参中获授权的子集（保序去重）。
-        """
-        ids = sorted({int(i) for i in resource_ids})
-        if not ids:
+        """仅合并启用角色当前有效的资源授权。"""
+        ids = sorted(set(map(int, resource_ids)))
+        dimension = next((dim for dim, kind in SERVICE_GRANT_TYPES if kind == resource_type), None)
+        if not ids or not dimension:
             return []
-        rows = session.execute(
-            select(ResourceGrant.resource_id).where(
-                ResourceGrant.subject_type == "USER",
-                ResourceGrant.subject_id == int(user_id),
-                ResourceGrant.resource_type == resource_type,
-                ResourceGrant.status == "ACTIVE",
-            )
-        ).all()
-        granted = {int(r[0]) for r in rows if r[0] is not None}
-        wildcard = any(r[0] is None for r in rows)
-        if wildcard:
-            return ids
-        return [i for i in ids if i in granted]
+        if resource_type == "KNOWLEDGE_SET":
+            query = text(
+                "SELECT ks_id FROM knowledge_set WHERE status = 'ACTIVE' AND ks_id IN :ids"
+            ).bindparams(bindparam("ids", expanding=True))
+            ids = sorted(session.scalars(query, {"ids": ids}).all())
+        grants = AuthorizationService.explicit_resource_scope(session, user_id, resource_type)
+        return ids if grants is None else sorted(set(ids).intersection(grants))
 
     # ---- 授权管理（security-critical：审计同事务 + perm_version 传播） -------
 
     @staticmethod
-    def ensure_user_resource_grant(
-        session: Any, *, user_id: int, grant_dim: str, resource_type: str,
-        resource_id: int | None, operator: str = "system",
-    ) -> bool:
-        """幂等授予 USER×资源 的 ACTIVE 授权（供其它模块在自身事务内调用）。
-
-        与 grant() 的区别：显式接收 session（不依赖 current_session），且已存在
-        ACTIVE 授权时直接返回 False，避免重复写授权导致 perm_version 抖动。
-        """
-        exists = session.scalar(
-            select(ResourceGrant.grant_id).where(
-                ResourceGrant.subject_type == "USER",
-                ResourceGrant.subject_id == int(user_id),
-                ResourceGrant.resource_type == resource_type,
-                ResourceGrant.resource_id == resource_id,
-                ResourceGrant.status == "ACTIVE",
-            )
-        )
-        if exists:
-            return False
-        entry = ResourceGrant(
-            subject_type="USER", subject_id=int(user_id), grant_dim=grant_dim,
-            resource_type=resource_type, resource_id=resource_id,
-            status="ACTIVE", created_by=operator, updated_by=operator,
-        )
-        session.add(entry)
-        session.flush()
-        record(
-            session,
-            event_code=EVT_GRANT_CHANGED,
-            subject_type="USER",
-            subject_id=str(user_id),
-            object_type="resource_grant",
-            object_id=str(entry.grant_id),
-            result="SUCCESS",
-            detail={"action": "grant", "grant_dim": grant_dim,
-                    "resource_type": resource_type, "resource_id": resource_id,
-                    "operator": operator},
-        )
-        return True
+    def lock_role(session: Any, role_id: int, expected_revision: int | None = None) -> SysRole:
+        role = session.get(SysRole, role_id, with_for_update=True, populate_existing=True)
+        if role is None:
+            raise ApiError("COMMON-0404", details={"role_id": role_id})
+        if expected_revision is not None and role.revision != expected_revision:
+            raise ApiError("COMMON-1409", details={"role_id": role_id, "current_revision": role.revision})
+        return role
 
     @transactional("REQUIRED")
     def grant(
@@ -277,6 +237,12 @@ class AuthorizationService:
         """grant(g, operator)：授予 resource_grant，同事务传播 perm_version + 审计。"""
         session = current_session()
         assert session is not None
+        if resource_type in ("DATASOURCE", "ASSET") and grant_dim != resource_type:
+            raise ApiError("COMMON-0422", details={"field": "grant_dim"})
+        if (grant_dim, resource_type) in SERVICE_GRANT_TYPES:
+            if subject_type != "ROLE":
+                raise ApiError("COMMON-0422", details={"field": "subject_type", "allowed": ["ROLE"]})
+            self.lock_role(session, subject_id).revision += 1
         entry = ResourceGrant(
             subject_type=subject_type,
             subject_id=int(subject_id),
@@ -310,6 +276,8 @@ class AuthorizationService:
         entry = session.get(ResourceGrant, int(grant_id))
         if entry is None:
             raise ApiError("COMMON-0404", details={"grant_id": grant_id})
+        if entry.subject_type == "ROLE":
+            self.lock_role(session, entry.subject_id).revision += 1
         entry.status = "REVOKED"
         entry.updated_at = utcnow()
         entry.updated_by = operator
@@ -330,7 +298,7 @@ class AuthorizationService:
     def list_grants(
         session: Any, *, subject_type: str | None = None,
         subject_id: int | None = None, resource_type: str | None = None,
-        status: str = "ACTIVE", page: int = 1, page_size: int = 50,
+        status: str = "ACTIVE", page: int = 1, page_size: int | None = 50,
     ) -> dict:
         """resource_grant 分页查询（新授权在前；调用方负责补齐展示名）。"""
         stmt = select(ResourceGrant)
@@ -346,7 +314,7 @@ class AuthorizationService:
             select(func.count()).select_from(stmt.subquery())) or 0)
         rows = session.execute(
             stmt.order_by(ResourceGrant.grant_id.desc())
-            .limit(page_size).offset((page - 1) * page_size)
+            .limit(page_size).offset((page - 1) * (page_size or 0))
         ).scalars().all()
         return {"items": [{
             "grant_id": int(r.grant_id), "subject_type": r.subject_type,
@@ -363,11 +331,12 @@ class AuthorizationService:
     def list_grant_subjects(session: Any) -> list[dict[str, Any]]:
         """有 ACTIVE 服务授权的主体汇总（矩阵页左侧列表）。
 
-        资源计数按 resource_type 聚合；资产已不是对外授权维度，
-        存量 ASSET 授权只在 grant_count 中体现，不再单列计数。
+        资源计数按 resource_type 聚合，通配记为一条。
         """
         rows = session.execute(
-            select(ResourceGrant).where(ResourceGrant.status == "ACTIVE")
+            select(ResourceGrant).join(SysRole, SysRole.role_id == ResourceGrant.subject_id)
+            .where(ResourceGrant.status == "ACTIVE", ResourceGrant.subject_type == "ROLE",
+                   SysRole.status == "ACTIVE")
         ).scalars().all()
         subjects: dict[tuple[str, int], dict[str, Any]] = {}
         for row in rows:
@@ -376,7 +345,7 @@ class AuthorizationService:
                 "subject_type": row.subject_type, "subject_id": int(row.subject_id),
                 "grant_count": 0, "knowledge_set_count": 0,
                 "tool_set_count": 0, "assistant_count": 0,
-                "_ks": set(), "_tools": set(), "_assistants": set(),
+                "_ks": set(), "_tools": set(), "_assistants": set(), "_assets": set(), "_sources": set(),
                 "updated_at": row.updated_at,
             })
             item["grant_count"] += 1
@@ -387,6 +356,10 @@ class AuthorizationService:
                 item["_tools"].add(rid)
             elif row.resource_type == "ASSISTANT":
                 item["_assistants"].add(rid)
+            elif row.resource_type == "ASSET":
+                item["_assets"].add(rid)
+            elif row.resource_type == "DATASOURCE":
+                item["_sources"].add(rid)
             if row.updated_at and (
                 item["updated_at"] is None or row.updated_at > item["updated_at"]
             ):
@@ -396,6 +369,8 @@ class AuthorizationService:
             item["knowledge_set_count"] = len(item.pop("_ks"))
             item["tool_set_count"] = len(item.pop("_tools"))
             item["assistant_count"] = len(item.pop("_assistants"))
+            item["asset_count"] = len(item.pop("_assets"))
+            item["datasource_count"] = len(item.pop("_sources"))
             out.append(item)
         return sorted(out, key=lambda x: (x["subject_type"], x["subject_id"]))
 
@@ -422,10 +397,13 @@ class AuthorizationService:
     @staticmethod
     def apply_grants(
         session: Any, subject_type: str, subject_id: int,
-        entries: list[dict[str, Any]], *, operator: str = "system",
+        entries: list[dict[str, Any]], *, dims: set[str] | None = None,
+        operator: str = "system",
     ) -> dict:
-        """全量替换某主体的服务授权（资源维度，不含 FUNCTION 权限码）。
+        """全量替换某主体指定维度的服务授权（资源维度，不含 FUNCTION 权限码）。
 
+        - dims 限定本次替换的维度（FUNCTION/DATA/TOOL/ASSISTANT）；None = 全部资源维度。
+          未列入 dims 的维度原样保留，包括历史通配行；
         - 差异键 = (grant_dim, resource_type, resource_id)；scope_json 变化视为替换；
         - 缺失项置 REVOKED（保留历史），新增项写 ACTIVE；
         - 仅发生变更时递增受影响主体 perm_version，并写一条汇总审计。
@@ -433,19 +411,21 @@ class AuthorizationService:
         import json
 
         subject_type = str(subject_type or "").upper()
-        if subject_type not in ("USER", "ROLE"):
-            raise ApiError("COMMON-0422", details={
-                "field": "subject_type", "allowed": ["USER", "ROLE"]})
+        if subject_type != "ROLE":
+            raise ApiError("COMMON-0422", details={"field": "subject_type", "allowed": ["ROLE"]})
         subject_id = int(subject_id)
-        if subject_type == "USER":
-            if session.get(SysUserRef, subject_id) is None:
-                raise ApiError("COMMON-0404", details={
-                    "resource": "user", "user_id": subject_id})
-        elif session.get(SysRole, subject_id) is None:
+        supported = {dim for dim, _ in SERVICE_GRANT_TYPES}
+        managed = set(dims) if dims is not None else set(supported)
+        if managed - supported:
+            raise ApiError("COMMON-0422", details={
+                "field": "dims", "reason": "unsupported_dimension",
+                "dims": sorted(managed - supported)})
+        role = session.get(SysRole, subject_id, with_for_update=True)
+        if role is None:
             raise ApiError("COMMON-0404", details={
                 "resource": "role", "role_id": subject_id})
 
-        desired: dict[tuple[str, str, int], dict[str, Any]] = {}
+        desired: dict[tuple[str, str, int | None], dict[str, Any]] = {}
         for raw in entries or []:
             grant_dim = str(raw.get("grant_dim") or "").upper()
             resource_type = str(raw.get("resource_type") or "").upper()
@@ -453,6 +433,16 @@ class AuthorizationService:
                 raise ApiError("COMMON-0422", details={
                     "field": "grants", "reason": "unsupported_dimension",
                     "grant_dim": grant_dim, "resource_type": resource_type})
+            if grant_dim not in managed:
+                raise ApiError("COMMON-0422", details={
+                    "field": "grants", "reason": "dimension_not_selected",
+                    "grant_dim": grant_dim})
+            if raw.get("resource_id") == "*":
+                desired[(grant_dim, resource_type, None)] = {
+                    "grant_dim": grant_dim, "resource_type": resource_type,
+                    "resource_id": None, "scope_json": {},
+                }
+                continue
             try:
                 resource_id = int(raw.get("resource_id"))
             except (TypeError, ValueError):
@@ -478,19 +468,21 @@ class AuthorizationService:
             )
         ).scalars().all()
 
-        def _key(row: Any) -> tuple[str, str, int]:
-            return (row.grant_dim, row.resource_type, int(row.resource_id or 0))
+        def _key(row: Any) -> tuple[str, str, int | None]:
+            return (row.grant_dim, row.resource_type, row.resource_id)
 
         def _scope(row: Any) -> str:
             return json.dumps(row.scope_json or {}, sort_keys=True, default=str)
 
-        by_key: dict[tuple[str, str, int], list[Any]] = {}
+        by_key: dict[tuple[str, str, int | None], list[Any]] = {}
         for row in existing:
-            if row.resource_id is None:
-                continue  # 通配授权不由本管理面维护
+            if (row.grant_dim, row.resource_type) not in SERVICE_GRANT_TYPES:
+                continue
+            if row.grant_dim not in managed:
+                continue
             by_key.setdefault(_key(row), []).append(row)
 
-        keep: set[tuple[str, str, int]] = set()
+        keep: set[tuple[str, str, int | None]] = set()
         revoked: list[int] = []
         added = 0
         for key, row_list in by_key.items():
@@ -527,6 +519,7 @@ class AuthorizationService:
 
         session.flush()
         if added or revoked:
+            role.revision += 1
             AuthorizationService.bump_perm_version(
                 session, AuthorizationService._affected_user_ids(
                     session, subject_type, subject_id))
@@ -556,9 +549,10 @@ class AuthorizationService:
                 raise ApiError("COMMON-0422", details={"reason": f"permission_code_not_registered: {code}"})
         session = current_session()
         assert session is not None
-        role = session.get(SysRole, int(role_id))
-        if role is None:
-            raise ApiError("COMMON-0404", details={"role_id": role_id})
+        role = self.lock_role(session, role_id)
+        if role.code == "ADMIN" and not {"authorization:manage", "identity:manage"}.issubset(codes):
+            raise ApiError("COMMON-0422", details={"reason": "admin_management_required"})
+        role.revision += 1
         session.execute(delete(SysRolePermission).where(SysRolePermission.role_id == int(role_id)))
         for code in dict.fromkeys(codes):  # 去重保序
             session.add(SysRolePermission(role_id=int(role_id), permission_code=code))
@@ -580,12 +574,15 @@ class AuthorizationService:
         """assign_role：sys_user_role 增 → 该用户 perm_version+1 + 审计。"""
         session = current_session()
         assert session is not None
+        if session.get(SysUserRef, int(user_id), with_for_update=True) is None:
+            raise ApiError("COMMON-0404", details={"user_id": user_id})
         exists = session.execute(
             select(SysUserRole).where(
                 SysUserRole.user_id == int(user_id), SysUserRole.role_id == int(role_id)
             )
         ).first()
         if exists is None:
+            self._check_assignable(session, role_id)
             session.add(SysUserRole(user_id=int(user_id), role_id=int(role_id)))
             session.flush()
         self.bump_perm_version(session, [int(user_id)])
@@ -604,11 +601,15 @@ class AuthorizationService:
     def remove_role(self, user_id: int, role_id: int, operator: str = "system") -> None:
         session = current_session()
         assert session is not None
+        role = self.lock_role(session, role_id)
+        if role.code == "ADMIN" and not self.count_other_active_admins(session, user_id):
+            raise ApiError("COMMON-0409", details={"reason": "last_admin_protected"})
         session.execute(
             delete(SysUserRole).where(
                 SysUserRole.user_id == int(user_id), SysUserRole.role_id == int(role_id)
             )
         )
+        self._retire_migrated(session, role_id, operator)
         self.bump_perm_version(session, [int(user_id)])
         record(
             session,
@@ -622,6 +623,19 @@ class AuthorizationService:
         )
 
     # ---- 管理端读取（用户/角色/权限目录；供 /api/v1/users|roles|permissions）----
+
+    @classmethod
+    def _check_assignable(cls, session: Any, role_id: int) -> None:
+        role = cls.lock_role(session, role_id)
+        if role.code.startswith("MIGRATED_") or role.status != "ACTIVE":
+            raise ApiError("COMMON-0409", details={"reason": "role_not_assignable", "role_id": role_id})
+
+    def _retire_migrated(self, session: Any, role_id: int, operator: str) -> None:
+        role = self.lock_role(session, role_id)
+        if role.code.startswith("MIGRATED_") and not session.scalar(
+            select(func.count()).select_from(SysUserRole).where(SysUserRole.role_id == role_id)
+        ):
+            self.delete_role(role_id, operator=operator)
 
     @staticmethod
     def roles_for_users(session: Any, user_ids: list[int]) -> dict[int, list[str]]:
@@ -716,6 +730,8 @@ class AuthorizationService:
 
         session = current_session()
         assert session is not None
+        if code.upper().startswith("MIGRATED_"):
+            raise ApiError("COMMON-0422", details={"reason": "reserved_role_code"})
         dup = session.execute(select(SysRole).where(SysRole.code == code)).scalar_one_or_none()
         if dup is not None:
             raise ApiError("COMMON-0409", details={"reason": "role_code_exists", "code": code})
@@ -742,22 +758,17 @@ class AuthorizationService:
     ) -> None:
         session = current_session()
         assert session is not None
-        role = session.get(SysRole, int(role_id))
-        if role is None:
-            raise ApiError("COMMON-0404", details={"role_id": role_id})
-        if expected_revision is not None and int(role.revision) != int(expected_revision):
-            raise ApiError("COMMON-1409", details={
-                "role_id": role_id, "expected_revision": expected_revision,
-                "current_revision": int(role.revision)})
+        role = self.lock_role(session, role_id, expected_revision)
         if status is not None and status not in ("ACTIVE", "DISABLED"):
             raise ApiError("COMMON-0422", details={"field": "status", "reason": "invalid_status"})
-        if role.is_builtin and status == "DISABLED":
+        if (role.is_builtin or role.code == "ADMIN") and status == "DISABLED":
             raise ApiError("COMMON-0422", details={"reason": "builtin_role_cannot_disable"})
         if name is not None:
             role.name = name
         if description is not None:
             role.description = description
-        if status is not None:
+        if status is not None and status != role.status:
+            self.bump_perm_version(session, self._affected_user_ids(session, "ROLE", role_id))
             role.status = status
         role.revision = int(role.revision) + 1
         role.updated_at = utcnow()
@@ -783,7 +794,7 @@ class AuthorizationService:
 
     @staticmethod
     def count_other_active_admins(session: Any, user_id: int) -> int:
-        admin_ids = select(SysRole.role_id).where(SysRole.code == "ADMIN")
+        admin_ids = session.scalars(select(SysRole.role_id).where(SysRole.code == "ADMIN").with_for_update()).all()
         return int(session.execute(
             select(func.count()).select_from(SysUserRole)
             .join(SysUserRef, SysUserRef.sys_user_id == SysUserRole.user_id)
@@ -795,22 +806,94 @@ class AuthorizationService:
         ).scalar_one() or 0)
 
     @staticmethod
-    def purge_user_bindings(session: Any, user_id: int) -> None:
-        """删除用户前清理角色关联与资源授权（幂等）。"""
-        session.execute(delete(SysUserRole).where(SysUserRole.user_id == int(user_id)))
+    def purge_user_bindings(
+        session: Any, user_id: int, operator: str = "system",
+    ) -> None:
+        """删除用户前清理角色关联与资源授权（幂等）。
+
+        `MIGRATED_*` 是 m4_0026 按用户生成的历史资源角色，按设计只服务一个人。
+        若该用户是唯一成员，连角色及其授权一并删除，避免角色被再次分配后
+        继承已离职用户的资源范围；有其他成员时只解除本用户绑定。
+        """
+        uid = int(user_id)
+        bound = session.execute(
+            select(SysRole.role_id, SysRole.code)
+            .join(SysUserRole, SysUserRole.role_id == SysRole.role_id)
+            .where(SysUserRole.user_id == uid)
+        ).all()
+        for role_id, code in bound:
+            if not str(code).startswith("MIGRATED_"):
+                continue
+            members = int(session.execute(
+                select(func.count()).select_from(SysUserRole)
+                .where(SysUserRole.role_id == int(role_id))
+            ).scalar_one() or 0)
+            if members != 1:
+                continue
+            session.execute(delete(ResourceGrant).where(
+                ResourceGrant.subject_type == "ROLE",
+                ResourceGrant.subject_id == int(role_id)))
+            session.execute(delete(SysRolePermission).where(
+                SysRolePermission.role_id == int(role_id)))
+            session.execute(delete(SysUserRole).where(
+                SysUserRole.role_id == int(role_id)))
+            session.execute(delete(SysRole).where(SysRole.role_id == int(role_id)))
+            record(
+                session, event_code=EVT_ROLE_CHANGED, subject_type="ROLE",
+                subject_id=str(int(role_id)), object_type="sys_role",
+                object_id=str(int(role_id)), result="SUCCESS",
+                detail={"action": "delete_migrated_with_user",
+                        "user_id": uid, "code": str(code), "operator": operator},
+            )
+        session.execute(delete(SysUserRole).where(SysUserRole.user_id == uid))
         session.execute(delete(ResourceGrant).where(
             ResourceGrant.subject_type == "USER",
-            ResourceGrant.subject_id == int(user_id),
+            ResourceGrant.subject_id == uid,
         ))
+
+    @classmethod
+    def purge_resource_grants(
+        cls, session: Any, resource_type: str, resource_id: int,
+        operator: str = "system",
+    ) -> int:
+        """资源对象删除时清理指向它的授权（避免悬空 grant），并传播 perm_version。"""
+        rows = session.scalars(select(ResourceGrant).where(
+            ResourceGrant.resource_type == resource_type,
+            ResourceGrant.resource_id == int(resource_id),
+            ResourceGrant.status == "ACTIVE",
+        )).all()
+        if not rows:
+            return 0
+        user_ids: list[int] = []
+        for kind, sid in sorted({(g.subject_type, g.subject_id) for g in rows}):
+            if kind == "ROLE":
+                role = session.get(SysRole, sid, with_for_update=True)
+                if role:
+                    role.revision += 1
+            user_ids.extend(cls._affected_user_ids(session, kind, int(sid)))
+        for grant in rows:
+            grant.status = "REVOKED"
+            grant.updated_by = operator
+            grant.updated_at = utcnow()
+        session.flush()
+        cls.bump_perm_version(session, user_ids)
+        record(
+            session, event_code=EVT_GRANT_CHANGED, subject_type="RESOURCE",
+            subject_id=str(int(resource_id)), object_type="resource_grant",
+            object_id=f"{resource_type}:{int(resource_id)}", result="SUCCESS",
+            detail={"action": "purge_for_deleted_resource",
+                    "resource_type": resource_type,
+                    "resource_id": int(resource_id), "revoked": len(rows),
+                    "operator": operator},
+        )
+        return len(rows)
 
     @transactional("REQUIRED")
     def delete_role(self, role_id: int, operator: str = "system") -> None:
         session = current_session()
         assert session is not None
-        role = session.get(SysRole, int(role_id))
-        if role is None:
-            raise ApiError("COMMON-0404", details={"role_id": role_id})
-        if role.is_builtin:
+        role = self.lock_role(session, role_id)
+        if role.is_builtin or role.code == "ADMIN":
             raise ApiError("COMMON-0409", details={"reason": "builtin_role_protected"})
         members = session.execute(
             select(func.count()).select_from(SysUserRole)
@@ -821,6 +904,8 @@ class AuthorizationService:
                 "reason": "role_has_members", "user_count": int(members)})
         session.execute(delete(SysRolePermission).where(SysRolePermission.role_id == int(role_id)))
         session.execute(delete(SysUserRole).where(SysUserRole.role_id == int(role_id)))
+        session.execute(delete(ResourceGrant).where(
+            ResourceGrant.subject_type == "ROLE", ResourceGrant.subject_id == role_id))
         session.delete(role)
         session.flush()
         record(
@@ -835,21 +920,26 @@ class AuthorizationService:
         """全量替换用户角色（差异写库；同事务 perm_version 传播 + 审计）。"""
         session = current_session()
         assert session is not None
+        if session.get(SysUserRef, int(user_id), with_for_update=True) is None:
+            raise ApiError("COMMON-0404", details={"user_id": user_id})
         wanted = {int(r) for r in role_ids}
+        admin_id = session.scalar(select(SysRole.role_id).where(SysRole.code == "ADMIN").with_for_update())
         existing = {
             int(r[0]) for r in session.execute(
                 select(SysUserRole.role_id).where(SysUserRole.user_id == int(user_id))
             ).all()
         }
+        if admin_id in existing - wanted and not self.count_other_active_admins(session, user_id):
+            raise ApiError("COMMON-0409", details={"reason": "last_admin"})
         for role_id in sorted(wanted - existing):
-            if session.get(SysRole, role_id) is None:
-                raise ApiError("COMMON-0404", details={"role_id": role_id})
+            self._check_assignable(session, role_id)
             session.add(SysUserRole(user_id=int(user_id), role_id=role_id))
         for role_id in sorted(existing - wanted):
             session.execute(delete(SysUserRole).where(
                 SysUserRole.user_id == int(user_id),
                 SysUserRole.role_id == role_id,
             ))
+            self._retire_migrated(session, role_id, operator)
         if wanted != existing:
             session.flush()
             self.bump_perm_version(session, [int(user_id)])

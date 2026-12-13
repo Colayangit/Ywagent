@@ -3,6 +3,7 @@
 - PUT  /api/v1/assistant/config   保存草稿（assistant:manage）
 - POST /api/v1/assistant/publish  发布：release_record(ASSISTANT) 快照 + 指针切换
 - GET  /api/v1/assistant/active   活动发布快照（无活动发布 → data: null，运行时走内置默认）
+- POST /api/v1/assistant/configs/{id}/disable|enable  下架 / 重新启用（M4-77）
 权限码：assistant:manage（shared/security/permissions.py 已登记，M2）。
 """
 
@@ -35,6 +36,7 @@ class AssistantConfigIn(BaseModel):
     tool_set_id: int | None = None
     tool_enabled: dict[str, Any] = Field(default_factory=dict)
     prompt_template_ref: str | None = Field(default=None, max_length=128)
+    prompt_overrides: dict[str, Any] | None = Field(default=None)
     # None = 旧客户端未提交：更新时保留原策略，新建时取默认值（M4-13）
     conversation_policy: dict[str, Any] | None = None
     config_id: int | None = None
@@ -85,6 +87,7 @@ def save_config(
             tool_set_id=body.tool_set_id,
             tool_enabled=body.tool_enabled,
             prompt_template_ref=body.prompt_template_ref,
+            prompt_overrides=body.prompt_overrides,
             conversation_policy=body.conversation_policy,
             config_id=body.config_id,
             expected_revision=body.expected_revision,
@@ -164,8 +167,26 @@ def delete_config(
     config_id: int,
     user: AuthContext = Depends(require_permission("assistant:manage")),
 ) -> dict:
-    """删除智能体草稿；已有发布记录时 409（发布快照不可变）。"""
+    """删除智能体：草稿可直接删；已上架须先下架，下架后可删（连同本对象发布快照）。"""
     return {"data": _svc().delete_config(config_id, operator=_operator(user))}
+
+
+@router.post("/configs/{config_id}/disable")
+def disable_config(
+    config_id: int,
+    user: AuthContext = Depends(require_permission("assistant:manage")),
+) -> dict:
+    """下架已上架智能体（M4-77）：保留发布指针，可原版本重新上架；下架后可删除。"""
+    return {"data": _svc().disable_config(config_id, operator=_operator(user))}
+
+
+@router.post("/configs/{config_id}/enable")
+def enable_config(
+    config_id: int,
+    user: AuthContext = Depends(require_permission("assistant:manage")),
+) -> dict:
+    """重新上架已下架智能体（沿用原发布版本）。"""
+    return {"data": _svc().enable_config(config_id, operator=_operator(user))}
 
 
 @router.get("/tool-sets")

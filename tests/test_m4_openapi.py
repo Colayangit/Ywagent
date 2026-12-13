@@ -43,6 +43,29 @@ pytestmark = pytest.mark.usefixtures("kingbase_engine")
 OPERATOR = "pytest-m4emb"
 
 
+@pytest.fixture(autouse=True)
+def _assistant_grants_for_fake_user(monkeypatch):
+    """本文件的 user_id=9 与自建 resolver 不对应真实账号，无法建角色成员关系。
+
+    这里放行资源授权与权限快照，避免开放接口用例被 AUTH-1002/1403 挡住；
+    角色判权本身由 tests/test_role_resource_policy.py 覆盖。
+    """
+    from backend.core.modules.authorization.service import AuthorizationService
+
+    monkeypatch.setattr(
+        AuthorizationService, "granted_resource_ids",
+        staticmethod(lambda session, user_id, resource_type, resource_ids: list(resource_ids)),
+    )
+    monkeypatch.setattr(
+        AuthorizationService, "resolve_permissions",
+        lambda self, user_id: {
+            "permission_codes": ["agent:chat", "openapi:invoke", "openapi:manage"],
+            "roles": [],
+            "perm_version": 1,
+        },
+    )
+
+
 def _run(fn):
     @transactional()
     def _inner():
@@ -290,6 +313,18 @@ def test_chat_compat_alias_quota_and_errors() -> None:
     assert call["usage_ctx"]["app_ref"] == app
     assert call["usage_ctx"]["api_key_id"] == 1
 
+    # M4-77 下架后不再对外提供调用；重新启用恢复原版本
+    _run(lambda: AssistantService().disable_config(cfg["config_id"], operator=OPERATOR))
+    with pytest.raises(ApiError) as disabled:
+        svc.chat(ctx, model=cfg["name"],
+                 messages=[{"role": "user", "content": "hi"}])
+    assert disabled.value.code == "MODEL-1003"
+    assert disabled.value.details["reason"] == "assistant_disabled"
+    _run(lambda: AssistantService().enable_config(cfg["config_id"], operator=OPERATOR))
+    resumed = svc.chat(ctx, model=cfg["name"],
+                       messages=[{"role": "user", "content": "hi"}])
+    assert resumed["object"] == "chat.completion"
+
     stream = "".join(svc.chat_stream(
         ctx, model=cfg["name"],
         messages=[{"role": "user", "content": "hi"}]))
@@ -397,14 +432,15 @@ def test_api_key_usage_summary() -> None:
 
 
 # ---- 5. REST 全链路 ------------------------------------------------------------
-def _token() -> str:
+def _token(scope: str = "default") -> str:
     from backend.settings import get_settings
 
     cfg = get_settings()
     now = int(time.time())
     return jwt.encode(
         {"user_id": 9, "perm_version": 1, "username": OPERATOR,
-         "jti": f"t-{uuid.uuid4().hex[:8]}", "iat": now, "exp": now + 600},
+         "jti": f"t-{uuid.uuid4().hex[:8]}", "iat": now, "exp": now + 600,
+         "scope": scope},
         cfg.jwt_secret, algorithm=cfg.jwt_algorithm)
 
 
@@ -419,11 +455,13 @@ def _api_client() -> TestClient:
         return JSONResponse(status_code=exc.status_code, content=exc.envelope())
 
     def _resolver(claims):
+        codes = {"openapi:manage", "openapi:invoke", "agent:chat"}
+        if claims.get("scope") == "authorizer":
+            codes = codes | {"authorization:manage"}
         return perm_cache.PermSnapshot(
             user_id=int(claims.get("user_id", 0)),
             perm_version=int(claims.get("perm_version", 0)),
-            permission_codes=frozenset({"openapi:manage", "openapi:invoke",
-                                        "agent:chat"}),
+            permission_codes=frozenset(codes),
         )
 
     set_authorization_resolver(_resolver)
@@ -528,6 +566,37 @@ def test_openapi_rest_end_to_end(monkeypatch) -> None:
         refused = api.post("/api/v1/embed/tokens", headers=hdr, json={
             "assistant_ref": draft["name"], "origins": ["https://app.example.com"]})
         assert refused.status_code == 422
+    finally:
+        set_authorization_resolver(None)
+        set_api_key_resolver(None)
+        set_embed_token_resolver(None)
+        perm_cache.clear()
+
+
+def test_api_key_owner_requires_authorization_manage(kingbase_engine) -> None:
+    """只有 openapi:manage 的用户不能给他人签发 API Key，避免借用对方资源范围。"""
+    with kingbase_engine.connect() as conn:
+        owner_id = conn.execute(text(
+            "SELECT sys_user_id FROM public.sys_user WHERE status='ACTIVE' "
+            "ORDER BY sys_user_id LIMIT 1")).scalar_one_or_none()
+    if owner_id is None or int(owner_id) == 9:
+        pytest.skip("测试库没有可用于 owner 的真实用户")
+    api = _api_client()
+    try:
+        body = {"name": f"TESTEMB-K-{_suffix()}", "scopes": ["openapi:invoke"],
+                "owner_user_id": int(owner_id)}
+        denied = api.post("/api/v1/api-keys", headers={
+            "Authorization": f"Bearer {_token()}"}, json=body)
+        assert denied.status_code == 403, denied.text
+        assert denied.json()["details"]["reason"] == "owner_requires_authorization_manage"
+
+        allowed = api.post("/api/v1/api-keys", headers={
+            "Authorization": f"Bearer {_token('authorizer')}"}, json={
+                **body, "name": f"TESTEMB-K-{_suffix()}"})
+        assert allowed.status_code == 200, allowed.text
+        key_id = allowed.json()["data"]["api_key_id"]
+        assert api.delete(f"/api/v1/api-keys/{key_id}", headers={
+            "Authorization": f"Bearer {_token('authorizer')}"}).status_code == 200
     finally:
         set_authorization_resolver(None)
         set_api_key_resolver(None)

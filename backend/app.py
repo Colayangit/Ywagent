@@ -7,6 +7,8 @@ api/v1 总路由、错误信封异常处理器（{code, message, details, reques
 
 from __future__ import annotations
 
+import jwt
+
 import logging
 from typing import Any
 
@@ -42,6 +44,31 @@ async def access_log_middleware(request: Request, call_next):
     """访问日志（结构化 JSON，01 §8.1 必含字段）。"""
     logger.info("http %s %s", request.method, request.url.path)
     return await call_next(request)
+
+
+async def token_sliding_renewal_middleware(request: Request, call_next):
+    """访问令牌滑动续期：JWT 剩余 < 阈值时在响应头下发 `X-Access-Token`。
+
+    - 仅对携带 Bearer JWT 的请求生效（匿名 / API Key / emb_ 令牌不涉及）；
+    - 续期令牌同 jti（会话与 perm_version 校验逻辑不变），仅顺延 exp；
+    - 前端拦截该响应头静默替换本地令牌；续期失败静默跳过。"""
+    response = await call_next(request)
+    try:
+        auth = (request.headers.get("Authorization") or "").strip()
+        if not auth.startswith("Bearer "):
+            return response
+        from backend.settings import get_settings as _module_settings
+
+        cfg = _module_settings()
+        claims = jwt.decode(auth[len("Bearer "):].strip(), cfg.jwt_secret,
+                            algorithms=[cfg.jwt_algorithm], options={"verify_exp": False})
+        from backend.core.modules.identity.service import IdentityService
+
+        if IdentityService.should_renew(claims):
+            response.headers["X-Access-Token"] = IdentityService.renew_token(claims)
+    except Exception:
+        pass  # 非 JWT / 心跳令牌等，静默跳过
+    return response
 
 
 # ---------------------------------------------------------------------------
@@ -80,6 +107,7 @@ def create_app(settings: Any | None = None) -> FastAPI:
     # 中间件（common 纵切）
     app.middleware("http")(request_id_middleware)
     app.middleware("http")(access_log_middleware)
+    app.middleware("http")(token_sliding_renewal_middleware)
 
     # bootstrap（01 §5 步骤 1~8）：3/4 已配置但失败 → FatalBootstrapError → 非零退出
     try:
@@ -100,10 +128,11 @@ def create_app(settings: Any | None = None) -> FastAPI:
         b: BootstrapResult = app.state.bootstrap
         # 运行期补建默认 CHAT 路由后自愈（启动期探测只在启动时跑一次）
         try:
-            from backend.bootstrap.lifecycle import refresh_llm_component
+            from backend.bootstrap.lifecycle import refresh_graph_component, refresh_llm_component
             from backend.settings import get_settings
 
             refresh_llm_component(b, get_settings())
+            refresh_graph_component(b, get_settings())
         except Exception:  # noqa: BLE001 —— 健康检查不允许因刷新失败而报错
             pass
         components = {
@@ -113,6 +142,7 @@ def create_app(settings: Any | None = None) -> FastAPI:
         return {
             "status": "ok" if not b.degraded else "degraded",
             "degraded": b.degraded,
+            "disabled": b.disabled,
             "components": components,
             "ts": iso_utc(),
         }
@@ -122,13 +152,19 @@ def create_app(settings: Any | None = None) -> FastAPI:
     def metrics() -> Response:
         b: BootstrapResult = app.state.bootstrap
         lines = [
-            "# HELP ops_engine_up engine component status (1 ok, 0 degraded)",
+            "# HELP ops_engine_up engine component reachable (1 ok, 0 degraded or disabled)",
             "# TYPE ops_engine_up gauge",
         ]
         for name in ("db", "redis", "minio", "neo4j", "milvus", "llm"):
             c = b.components.get(name)
             up = 1 if c and c.status == "ok" else 0
             lines.append(f'ops_engine_up{{component="{name}"}} {up}')
+        lines.append("# HELP ops_engine_disabled optional component intentionally not configured")
+        lines.append("# TYPE ops_engine_disabled gauge")
+        for name, c in sorted(b.components.items()):
+            lines.append(
+                f'ops_engine_disabled{{component="{name}"}} '
+                f'{1 if c.status == "disabled" else 0}')
         lines.append("# HELP ops_build_info build info")
         lines.append("# TYPE ops_build_info gauge")
         lines.append('ops_build_info{version="0.1.0"} 1')

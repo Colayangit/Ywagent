@@ -13,6 +13,7 @@ import time
 import uuid
 
 import jwt as pyjwt
+import os
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -223,7 +224,7 @@ class DbConversation:
 
 # ---- 夹具 ---------------------------------------------------------------------
 
-REDIS_URL = "redis://192.168.27.129:16379/0"
+REDIS_URL = os.environ.get("OPS_REDIS_URL", "redis://192.168.27.129:16379/0")
 
 CLEANUP_STMTS = [
     "DELETE FROM tool_invocation WHERE run_id IN (SELECT run_id FROM agent_run WHERE session_id IN (SELECT session_id FROM session_state WHERE public_id LIKE 'TESTAG%') OR created_by = 'pytest-m2ag')",
@@ -258,6 +259,11 @@ def env(sessionmaker_, redis_client, monkeypatch):
     store = AuthStore()
     model, retrieval = FakeModel(), FakeRetrieval()
     contracts.bind_authorization(store.resolve_token)
+    from backend.shared.contracts import contracts as registry_impl
+    monkeypatch.setitem(registry_impl._contract_impls, "authorized_assistant", lambda uid, tool=None: {
+        "public_id": "default", "config_id": 1, "knowledge_set_ids": [1],
+        "tool_enabled": {name: True for name in registry_impl.DEFAULT_TOOL_NAMES},
+    })
     contracts.bind_contract_impl("retrieval", retrieval)
     contracts.bind_contract_impl("model", model)
     contracts.bind_contract_impl("incident", FakeIncident())

@@ -95,6 +95,12 @@ def api_client(db, monkeypatch):
         lambda claims, use_cache=True: AuthContext(
             user_id=990501, username="TESTE2E-op", permission_codes=INCIDENT_PERMS),
     )
+    from backend.core.modules.authorization.service import AuthorizationService
+
+    monkeypatch.setattr(
+        AuthorizationService, "explicit_resource_scope",
+        staticmethod(lambda session, user_id, resource_type: None),
+    )
     app = FastAPI()
     app.include_router(api_v1_router)
 

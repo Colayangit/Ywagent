@@ -58,6 +58,9 @@ def bound():
 def user(kingbase_engine):
     name = "TESTIDCT" + _uid()
     uid, jti = m2ac_common.make_user(kingbase_engine, name, PERMS)
+    from backend.core.modules.authorization.service import AuthorizationService
+    auth = AuthorizationService()
+    auth.grant("ROLE", auth.user_role_ids(uid)[0], "ASSET", "ASSET", operator=m2ac_common.CREATOR)
     return uid, m2ac_common.mint_token(uid, jti)
 
 
@@ -174,8 +177,9 @@ def test_rule_contract_only_published(user, rule, bound):
     assert got["code"] == rule["code"] and got["version"] == 1
 
 
-def test_tool_executor_matches_contract(db, sessionmaker_, user, incident, rule, bound):
-    _, token = user
+def test_tool_executor_matches_contract(db, sessionmaker_, user, incident, rule, bound, monkeypatch):
+    uid, token = user
+    m2ac_common.grant_test_assistant(monkeypatch, uid, ["incident.search", "rule.list"])
     registry = ToolRegistry()
     declare_default_tools(registry)
     bind_default_tools(registry)

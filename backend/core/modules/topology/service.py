@@ -443,6 +443,11 @@ class TopologyService:
 
     # ------------------------------------------------------------ 拓扑浏览
     @transactional()
+    def active_asset_labels(self, ids: list[int] | None = None) -> dict[int, str]:
+        ref = self._active_ref(_current())
+        return GraphEngine().asset_labels(int(ref), ids) if ref is not None else {}
+
+    @transactional()
     def read_graph(self, build_id: int | None = None, *, limit: int = 500) -> dict:
         """拓扑浏览 Tab：读取指定/活动批次的节点与边（只读、上限 500）。"""
         session = _current()

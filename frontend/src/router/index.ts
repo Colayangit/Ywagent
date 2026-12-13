@@ -18,7 +18,7 @@ export const router = createRouter({
     { path: '/risk', name: 'risk', component: () => import('@/views/RiskView.vue'), meta: { title: '风险预测', group: '通用配置', capability: '指标趋势外推、预计触线时间与命中回判' } },
     // 资产域已下线（M4-56）；旧书签回到数据源管理。
     { path: '/assets', redirect: '/datasources' },
-    { path: '/service-authorization', name: 'service-authorization', component: () => import('@/views/ServiceAuthorizationView.vue'), meta: { title: '服务授权', group: '业务配置', capability: '按用户和角色分配知识集、工具集与智能体' } },
+    { path: '/service-authorization', redirect: '/system-admin/roles' },
     {
       path: '/incidents',
       name: 'incident-list',

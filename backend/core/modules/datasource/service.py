@@ -14,6 +14,7 @@ import hashlib
 import json
 import logging
 import re
+import socket
 import time
 from datetime import date, datetime
 from decimal import Decimal
@@ -250,14 +251,39 @@ class DataSourceService:
             })
         return options
 
+    # ── 数据范围（DATASOURCE 授权维度）────────────────────────────────────
+    @staticmethod
+    def visible_scope(session: Any, user_id: int) -> list[int] | None:
+        """当前用户的 DATASOURCE 数据范围：None=通配全部，[]=无可见数据源。"""
+        from backend.core.modules.authorization.service import AuthorizationService
+
+        return AuthorizationService.explicit_resource_scope(session, user_id, "DATASOURCE")
+
+    @classmethod
+    def assert_visible(cls, session: Any, user_id: int, datasource_id: int) -> None:
+        """单条资源守卫：越出数据范围抛 AUTH-1403（与列表过滤同口径）。"""
+        scope = cls.visible_scope(session, user_id)
+        if scope is not None and int(datasource_id) not in scope:
+            raise ApiError("AUTH-1403", details={
+                "reason": "datasource_scope", "datasource_id": int(datasource_id)})
+
     # ── CRUD ───────────────────────────────────────────────────────────────
     @staticmethod
-    def list_datasources(session: Any, *, page: int = 1, page_size: int = 20) -> dict:
+    def list_datasources(
+        session: Any, *, page: int = 1, page_size: int = 20,
+        allowed_ids: list[int] | None = None,
+    ) -> dict:
+        cond = []
+        if allowed_ids is not None:
+            ids = [int(i) for i in allowed_ids]
+            if not ids:
+                return {"items": [], "page": page, "page_size": page_size, "total": 0}
+            cond.append(Datasource.datasource_id.in_(ids))
         total = session.execute(
-            select(func.count()).select_from(Datasource)
+            select(func.count()).select_from(Datasource).where(*cond)
         ).scalar_one()
         rows = session.execute(
-            select(Datasource).order_by(Datasource.datasource_id)
+            select(Datasource).where(*cond).order_by(Datasource.datasource_id)
             .offset((page - 1) * page_size).limit(page_size)
         ).scalars().all()
         return {"items": rows, "page": page, "page_size": page_size, "total": int(total)}
@@ -300,16 +326,18 @@ class DataSourceService:
     def update(cls, session: Any, datasource_id: int, *, values: dict,
                expected_revision: int, updated_by: str = "api") -> Datasource:
         ds = cls.get(session, datasource_id)
-        if values.get("params_json") is not None and ds.type == "HTTP":
-            cls._check_http_params(session, values["params_json"],
+        recheck = values.get("params_json") is not None or "egress_purpose" in values
+        params = values.get("params_json", ds.params_json)
+        if recheck and ds.type == "HTTP":
+            cls._check_http_params(session, params,
                                    values.get("egress_purpose", ds.egress_purpose),
                                    actor=updated_by)
-        if values.get("params_json") is not None and ds.type == "TABLE":
-            cls._check_table_params(values["params_json"],
+        if recheck and ds.type == "TABLE":
+            cls._check_table_params(params,
                                     values.get("egress_purpose", ds.egress_purpose),
                                     actor=updated_by)
-        if values.get("params_json") is not None and ds.type == "OBJECT":
-            cls._check_object_params(values["params_json"],
+        if recheck and ds.type == "OBJECT":
+            cls._check_object_params(params,
                                      values.get("egress_purpose", ds.egress_purpose),
                                      actor=updated_by)
         allowed = {k: v for k, v in values.items() if k in (
@@ -334,6 +362,8 @@ class DataSourceService:
             object_type="datasource", object_id=str(datasource_id),
             detail={"name": ds.name}, created_by=deleted_by,
         )
+        from backend.core.modules.authorization.service import AuthorizationService
+        AuthorizationService.purge_resource_grants(session, "DATASOURCE", datasource_id, operator=deleted_by)
         session.delete(ds)
         session.flush()
 
@@ -716,12 +746,19 @@ class DataSourceService:
     # ── SQL 模板 CRUD（M2-AG-06；/sql-templates）──────────────────────────
     @staticmethod
     def list_templates(session: Any, *, status: str | None = None,
-                       page: int = 1, page_size: int = 20) -> dict:
+                       page: int = 1, page_size: int = 20,
+                       allowed_ids: list[int] | None = None) -> dict:
         stmt = select(SqlQueryTemplate)
         count_stmt = select(func.count()).select_from(SqlQueryTemplate)
         if status:
             stmt = stmt.where(SqlQueryTemplate.status == status)
             count_stmt = count_stmt.where(SqlQueryTemplate.status == status)
+        if allowed_ids is not None:
+            ids = [int(i) for i in allowed_ids]
+            if not ids:
+                return {"items": [], "page": page, "page_size": page_size, "total": 0}
+            stmt = stmt.where(SqlQueryTemplate.datasource_id.in_(ids))
+            count_stmt = count_stmt.where(SqlQueryTemplate.datasource_id.in_(ids))
         total = session.execute(count_stmt).scalar_one()
         rows = session.execute(
             stmt.order_by(SqlQueryTemplate.template_id)
@@ -1111,21 +1148,74 @@ class DataSourceService:
         validate_template_definition(sql_text, params_schema_json or {})
 
 
+def _resolve_ips(host: str) -> set[str]:
+    """主机名 → 解析出的 IP 集合（解析失败返回空集，不阻断校验）。"""
+    if not host:
+        return set()
+    try:
+        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    except OSError:
+        return set()
+    return {str(info[4][0]) for info in infos if info[4]}
+
+
+def _local_ips() -> set[str]:
+    """本机地址集合（回环 + 主机名解析出的网卡地址）。"""
+    ips = {"127.0.0.1", "::1"}
+    try:
+        infos = socket.getaddrinfo(socket.gethostname(), None)
+    except OSError:
+        return ips
+    for info in infos:
+        ip = str(info[4][0]) if info[4] else ""
+        if ip and not ip.startswith("0."):
+            ips.add(ip)
+    return ips
+
+
+def _same_db_instance(host_a: str, host_b: str) -> bool:
+    """两种主机写法是否指向同一个库实例。
+
+    判定顺序：字面量相同 → 解析 IP 有交集（127.0.0.1 / localhost / 内网 IP 互相等价）
+    → 两边都落在本机（平台与本机数据库同机时，回环与本机网卡地址视为同一实例）。
+    """
+    a = (host_a or "").strip().lower()
+    b = (host_b or "").strip().lower()
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    ips_a, ips_b = _resolve_ips(a), _resolve_ips(b)
+    if ips_a & ips_b:
+        return True
+    local = _local_ips()
+    return bool(ips_a & local) and bool(ips_b & local)
+
+
 def _assert_not_platform_db(params: dict[str, Any]) -> None:
-    """平台主库不能登记/执行为外部数据源（02 §3.4、03 §7.4 双重拒绝）。"""
+    """平台主库的**那一个库**不能登记/执行为外部数据源（02 §3.4、03 §7.4）。
+
+    只拦「同一实例 + 同一个库」：现场常见系统库与业务库同实例、仅库名不同，
+    这类必须放行。实例判定走解析 IP，不按主机名字面量——否则换个写法
+    （127.0.0.1 / localhost / 内网 IP）就能绕开。
+    """
     dsn = get_settings().db_dsn
     if not dsn:
         return
     parsed = urlparse(dsn)
-    host = str(params.get("host") or "")
-    database = str(params.get("database") or params.get("dbname") or "")
+    database = str(params.get("database") or params.get("dbname") or "").strip()
+    platform_db = (parsed.path or "").lstrip("/")
+    # 库名按大小写归一比较：Kingbase/Oracle 兼容模式下未加引号的标识符会折叠大小写，
+    # 只做字面比较会漏拦 YW_AGENT 这类写法。
+    if not database or database.casefold() != platform_db.casefold():
+        return
     try:
         port = int(params.get("port") or 0)
     except (TypeError, ValueError):
-        port = 0
-    if (host and host == parsed.hostname
-            and port == (parsed.port or 5432)
-            and database == (parsed.path or "").lstrip("/")):
+        return
+    if port != (parsed.port or 5432):
+        return
+    if _same_db_instance(str(params.get("host") or ""), parsed.hostname or ""):
         raise ApiError("DS-1002", message=UNIFIED_DENY_MSG)
 
 
@@ -1365,6 +1455,8 @@ def _probe_target(
             return False, f"error: {type(exc).__name__}"
     if type_ == "OBJECT":
         try:
+            _guard().check_url(str(params.get("endpoint") or params.get("url") or ""),
+                               purpose=purpose or "DATASOURCE")
             _probe_object(params, credential_ref, timeout_s=OBJECT_PROBE_TIMEOUT_S)
             return True, ""
         except ApiError as exc:

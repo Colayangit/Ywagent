@@ -282,7 +282,6 @@ const dispositions = computed(() => incident.current?.dispositions ?? [])
     />
     <DetailPageTemplate
       v-else-if="incident.current"
-      kicker="事件详情 · INCIDENT"
       :title="incident.current.title"
       :meta="`${incident.record?.bizNo ?? incident.current.id}${incident.record?.business ? ` · 业务 ${incident.record?.business}` : ''} · 环境 ${incident.record?.environment || '—'} · 首次告警 ${fmtTime(incident.record?.firstAlertAt)}`"
     >

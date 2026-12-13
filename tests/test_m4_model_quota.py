@@ -132,9 +132,13 @@ def test_daily_limit_alert_and_usage() -> None:
             max_concurrency=2, daily_token_limit=100, qps_limit=None,
             alert_threshold_pct=80, operator=OPERATOR)
         now = datetime.now(UTC)
+        # 固定在同一 UTC 日内，避免 00:00 附近跑用例时 now-1h 落到前一天，
+        # 导致 by_day 多出一行（与本用例要验证的日限额无关）。
+        day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
         _usage(session, user_id=user_id, prompt=40, completion=20,
-               at=now - timedelta(hours=1))
-        _usage(session, user_id=user_id, prompt=10, completion=10, at=now)
+               at=day_start + timedelta(seconds=10))
+        _usage(session, user_id=user_id, prompt=10, completion=10,
+               at=day_start + timedelta(seconds=20))
 
         assert svc.daily_tokens(session, "USER", str(user_id)) == 80
         ok = svc.check(session, subject_type="USER", subject_ref=str(user_id),

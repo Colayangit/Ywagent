@@ -94,6 +94,7 @@ codes:
   AGENT-1401: {http: 404, name: run_not_found, message: 运行不存在}
   AGENT-1410: {http: 410, name: candidate_expired, message: 候选已过期，请重新查询}
   AGENT-1420: {http: 410, name: run_interrupted, message: 运行已中断（缓冲已过期）}
+  AGENT-1421: {http: 409, name: assistant_unavailable, message: 智能体未发布或已下架，对话暂不可用}
 
   JOB-1409: {http: 409, name: unknown_needs_reconcile, message: 任务结果未知，需先人工对账}
   JOB-1410: {http: 409, name: side_effect_started, message: 已开始外部写入，不响应取消}

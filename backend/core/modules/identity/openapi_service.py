@@ -206,6 +206,13 @@ class ApiKeyService:
             if user.status in ("LOCKED", "DISABLED"):
                 raise ApiError("AUTH-1003", details={"reason": "owner_inactive"})
         codes = _validate_scopes(row.scopes_json or [], required=False)
+        if row.owner_user_id:
+            from backend.core.modules.authorization.service import AuthorizationService
+
+            effective = AuthorizationService().resolve_permissions(row.owner_user_id)
+            codes = [code for code in codes if code in effective["permission_codes"]]
+        elif not row.owner_app:
+            raise ApiError("AUTH-1003")
         row.last_used_at = utcnow()
         return AuthContext(
             user_id=int(row.owner_user_id or 0),
@@ -418,6 +425,11 @@ class EmbedTokenService:
             raise ApiError("AUTH-1403", details={
                 "reason": "origin_not_allowed", "origin": requested})
         codes = _validate_scopes(row.scopes_json or [], required=False)
+        if row.issued_by_user_id:
+            from backend.core.modules.authorization.service import AuthorizationService
+
+            effective = AuthorizationService().resolve_permissions(row.issued_by_user_id)
+            codes = [code for code in codes if code in effective["permission_codes"]]
         row.last_used_at = utcnow()
         return AuthContext(
             user_id=int(row.issued_by_user_id or 0),

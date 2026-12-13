@@ -1,6 +1,7 @@
 <script setup lang="ts">
 /* 对话流：按消息 parts 分发到对应形态组件；空态给出真实能力问句
  * 渲染原则：普通问答是 Markdown 正文；只有真实结构化数据（事实卡/候选）才卡片化。 */
+import type { Citation } from '@/api/types'
 import { computed, nextTick, ref, watch } from 'vue'
 import UserBubble from './UserBubble.vue'
 import FactPanel from './FactPanel.vue'
@@ -15,13 +16,14 @@ const session = useSessionStore()
 const emit = defineEmits<{
   selectCandidate: [setId: string, index: number]
   suggest: [text: string]
+  cite: [source: Citation]
 }>()
 const streamEl = ref<HTMLElement | null>(null)
 
 /** 最后一条 AI 文本长度：流式增量时也触发滚动 */
 const lastTextLen = computed(() => {
   const last = session.messages.at(-1)
-  return last?.parts.reduce((n, p) => n + (p.kind === 'ai' ? p.text.length : 0), 0) ?? 0
+  return last?.parts.reduce((n, p) => n + (p.kind === 'ai' ? p.text.length + (p.reasoning?.length ?? 0) : 0), 0) ?? 0
 })
 const noticeLen = computed(() => session.runNotice.length)
 
@@ -29,7 +31,7 @@ const noticeLen = computed(() => session.runNotice.length)
 const thinking = computed(() => {
   if (session.runStatus !== 'running') return false
   const last = session.messages.at(-1)
-  const streaming = last?.parts.some((p) => p.kind === 'ai' && p.streaming && p.text.length > 0)
+  const streaming = last?.parts.some((p) => p.kind === 'ai' && p.streaming && (p.text.length > 0 || p.reasoningLive))
   return !streaming
 })
 
@@ -65,6 +67,9 @@ const SUGGESTIONS = [
               :text="part.text"
               :streaming="part.streaming"
               :citations="part.citations"
+              :reasoning="part.reasoning"
+              :reasoning-live="part.reasoningLive"
+              @cite="emit('cite', $event)"
             />
             <CandidateList
               v-else-if="part.kind === 'candidates'"

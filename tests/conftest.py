@@ -162,6 +162,7 @@ def _cleanup_test_rows(kingbase_engine):
         "DELETE FROM public.audit_log WHERE created_by = 'pytest-menu'",
         "DELETE FROM public.audit_log WHERE created_by = 'pytest-m0id' OR subject_id LIKE 'TESTID%' OR object_id LIKE 'TESTID%'",
         "DELETE FROM public.sys_user WHERE username LIKE 'TESTID%' OR created_by = 'pytest-m0id'",
+        "DELETE FROM public.resource_grant WHERE subject_type = 'ROLE' AND subject_id IN (SELECT role_id FROM public.sys_role WHERE code LIKE 'TESTID%' OR created_by = 'pytest-m0id')",
         "DELETE FROM public.sys_role WHERE code LIKE 'TESTID%' OR created_by = 'pytest-m0id'",
         "DELETE FROM public.sys_org WHERE code LIKE 'TESTID%' OR created_by = 'pytest-m0id'",
         "DELETE FROM job_attempt WHERE job_id IN (SELECT job_id FROM job WHERE public_id LIKE 'TESTTK%' OR created_by = 'pytest-m0db')",
@@ -313,6 +314,14 @@ def _cleanup_test_rows(kingbase_engine):
         "DELETE FROM assistant_config WHERE name LIKE 'TESTASST%' OR created_by = 'pytest-m2ac'",
         "DELETE FROM knowledge_set_member WHERE ks_id IN (SELECT ks_id FROM knowledge_set WHERE name LIKE 'TESTASST%' OR created_by = 'pytest-m2ac')",
         "DELETE FROM knowledge_set WHERE name LIKE 'TESTASST%' OR created_by = 'pytest-m2ac'",
+        # 用例 account 夹具（common.make_user）建的 TESTASST 用户/角色也要清，避免跨用例累积
+        "DELETE FROM public.sys_session WHERE user_id IN (SELECT sys_user_id FROM public.sys_user WHERE username LIKE 'TESTASST%')",
+        "DELETE FROM public.resource_grant WHERE created_by = 'pytest-m2ac' OR (subject_type = 'USER' AND subject_id IN (SELECT sys_user_id FROM public.sys_user WHERE username LIKE 'TESTASST%'))",
+        "DELETE FROM public.sys_user_role WHERE user_id IN (SELECT sys_user_id FROM public.sys_user WHERE username LIKE 'TESTASST%')",
+        "DELETE FROM public.sys_role_permission WHERE role_id IN (SELECT role_id FROM public.sys_role WHERE code LIKE 'TESTASST%')",
+        "DELETE FROM public.resource_grant WHERE subject_type = 'ROLE' AND subject_id IN (SELECT role_id FROM public.sys_role WHERE code LIKE 'TESTASST%')",
+        "DELETE FROM public.sys_role WHERE code LIKE 'TESTASST%'",
+        "DELETE FROM public.sys_user WHERE username LIKE 'TESTASST%'",
         # 服务授权管理面（TESTSA / pytest-sa）
         "DELETE FROM resource_grant WHERE created_by = 'pytest-sa' OR (subject_type = 'USER' AND subject_id IN (SELECT sys_user_id FROM public.sys_user WHERE username LIKE 'TESTSA-%')) OR (subject_type = 'ROLE' AND subject_id IN (SELECT role_id FROM public.sys_role WHERE code LIKE 'TESTSA_%'))",
         "DELETE FROM audit_log WHERE created_by = 'pytest-sa'",
@@ -321,7 +330,9 @@ def _cleanup_test_rows(kingbase_engine):
         "DELETE FROM tool_set WHERE name LIKE 'TESTSA-%' OR created_by = 'pytest-sa'",
         "DELETE FROM knowledge_set WHERE name LIKE 'TESTSA-%' OR created_by = 'pytest-sa'",
         "DELETE FROM asset WHERE source_type = 'TESTSA' OR created_by = 'pytest-sa'",
+        "DELETE FROM public.sys_user_role WHERE role_id IN (SELECT role_id FROM public.sys_role WHERE code LIKE 'TESTSA_%' OR created_by = 'pytest-sa')",
         "DELETE FROM public.sys_user WHERE username LIKE 'TESTSA-%' OR created_by = 'pytest-sa'",
+        "DELETE FROM public.resource_grant WHERE subject_type = 'ROLE' AND subject_id IN (SELECT role_id FROM public.sys_role WHERE code LIKE 'TESTSA_%' OR created_by = 'pytest-sa')",
         "DELETE FROM public.sys_role WHERE code LIKE 'TESTSA_%' OR created_by = 'pytest-sa'",
         # E2E 修复回归（TESTFX / pytest-e2efx；owner 授权用假 user_id 999001）
         "DELETE FROM public.resource_grant WHERE created_by = 'pytest-e2efx' OR (subject_type = 'USER' AND subject_id = 999001)",
@@ -417,6 +428,25 @@ def _cleanup_test_rows(kingbase_engine):
         "DELETE FROM public.release_record WHERE created_by = 'pytest-m4emb'",
         "DELETE FROM public.assistant_config WHERE name LIKE 'TESTEMB%' OR created_by = 'pytest-m4emb'",
         "DELETE FROM public.model_quota WHERE subject_ref LIKE 'TESTEMB%' OR created_by = 'pytest-m4emb'",
+        # 开放 API 用例的 _seed_route 会临时建供应商/模型/路由；旧块只清令牌侧，
+        # 导致每次跑用例都在真实库留下 TESTEMB-P / TESTEMB-M / ROUTE_EMB（2026-12-11 实测）。
+        "DELETE FROM public.model_route WHERE created_by = 'pytest-m4emb' OR config_id IN (SELECT config_id FROM public.model_config WHERE model_name LIKE 'TESTEMB%' OR created_by = 'pytest-m4emb') OR fallback_config_id IN (SELECT config_id FROM public.model_config WHERE model_name LIKE 'TESTEMB%' OR created_by = 'pytest-m4emb')",
+        "DELETE FROM public.model_config WHERE model_name LIKE 'TESTEMB%' OR created_by = 'pytest-m4emb'",
+        "DELETE FROM public.model_provider WHERE name LIKE 'TESTEMB%' OR created_by = 'pytest-m4emb'",
+        # M2-AC 智能体配置用例的路由夹具（TESTROUTE-* / 固定 ROUTE_QA|RCA|QA_V2）：
+        # 只在用例开头清历史，收尾无人清，长期累积。
+        "DELETE FROM public.usage_log WHERE config_id IN (SELECT config_id FROM public.model_config WHERE model_name LIKE 'TESTROUTE%')",
+        "DELETE FROM public.model_route WHERE route_key IN ('ROUTE_QA','ROUTE_RCA','ROUTE_QA_V2') OR config_id IN (SELECT config_id FROM public.model_config WHERE model_name LIKE 'TESTROUTE%') OR fallback_config_id IN (SELECT config_id FROM public.model_config WHERE model_name LIKE 'TESTROUTE%')",
+        "DELETE FROM public.model_config WHERE model_name LIKE 'TESTROUTE%'",
+        "DELETE FROM public.model_provider WHERE name LIKE 'TESTROUTE%'",
+        # M4-17 长期记忆（TESTPREF / pytest-pref）：用例按人建账号，先前无清理块，
+        # 12-07~12-09 累积 84 个测试用户。按 FK 顺序先清偏好/会话/授权再删账号。
+        "DELETE FROM public.user_preference WHERE created_by = 'pytest-pref' OR user_id IN (SELECT sys_user_id FROM public.sys_user WHERE username LIKE 'TESTPREF%' OR created_by = 'pytest-pref')",
+        "DELETE FROM public.sys_session WHERE user_id IN (SELECT sys_user_id FROM public.sys_user WHERE username LIKE 'TESTPREF%' OR created_by = 'pytest-pref')",
+        "DELETE FROM public.sys_user_role WHERE user_id IN (SELECT sys_user_id FROM public.sys_user WHERE username LIKE 'TESTPREF%' OR created_by = 'pytest-pref')",
+        "DELETE FROM public.resource_grant WHERE created_by = 'pytest-pref' OR (subject_type = 'USER' AND subject_id IN (SELECT sys_user_id FROM public.sys_user WHERE username LIKE 'TESTPREF%' OR created_by = 'pytest-pref'))",
+        "DELETE FROM public.audit_log WHERE created_by = 'pytest-pref'",
+        "DELETE FROM public.sys_user WHERE username LIKE 'TESTPREF%' OR created_by = 'pytest-pref'",
         # M4-06 外部工单 HTTP 已随 M4-55 下线（TESTTKT / pytest-m4tkt）：仅清理事件与审计
         "DELETE FROM public.incident WHERE biz_no LIKE 'TESTTKT%' OR public_id LIKE 'TESTTKT%' OR created_by = 'pytest-m4tkt'",
         "DELETE FROM public.audit_log WHERE created_by = 'pytest-m4tkt' OR subject_id LIKE 'TESTTKT%'",

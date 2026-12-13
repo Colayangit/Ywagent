@@ -85,7 +85,7 @@ function fmt(ms: number): string {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 30px;
+  height: 32px;
   padding: 0 10px 0 6px;
   border-radius: 10px;
   border: 1px solid rgba(187, 188, 203, 0.1);

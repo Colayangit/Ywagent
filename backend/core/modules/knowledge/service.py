@@ -113,6 +113,8 @@ class KnowledgeService:
                query: str, top_k: int, keyword_weight: float | None = None) -> dict:
         allowed = AuthorizationService.granted_resource_ids(
             session, user_id, "KNOWLEDGE_SET", knowledge_set_ids)
+        if knowledge_set_ids and not allowed:
+            raise ApiError("AUTH-1403", message="当前角色没有可检索的知识库，请检查授权和知识库状态。")
         rerank_enabled, rerank_top_n = self.effective_rerank_policy(session, allowed)
         return KnowledgeSearchService().search(
             session, allowed, query, top_k=top_k,
@@ -156,13 +158,23 @@ class KnowledgeService:
             return False, None
         return True, max(top_ns) if top_ns else None
 
+    @staticmethod
+    def require_document_access(session: Any, user_id: int, version_id: int) -> None:
+        from backend.core.modules.knowledge.models import KnowledgeSetMember
+
+        memberships = session.scalars(select(KnowledgeSetMember.ks_id).where(
+            KnowledgeSetMember.document_version_id == version_id,
+            KnowledgeSetMember.status == "ACTIVE",
+        )).all()
+        if not AuthorizationService.granted_resource_ids(session, user_id, "KNOWLEDGE_SET", memberships):
+            raise ApiError("AUTH-1403")
+
     def read_attachment(self, session: Any, user_id: int, attachment_id: int) -> bytes:
         """按活动文档版本和当前知识集授权读取原件。"""
         from backend.core.infrastructure.minio import read_original
         from backend.core.modules.knowledge.models import (
             DocumentVersion,
             KnowledgeDocument,
-            KnowledgeSetMember,
         )
 
         version = session.scalar(
@@ -176,14 +188,7 @@ class KnowledgeService:
         if version is None or not version.minio_key:
             raise ApiError(ERR_DOC_NOT_FOUND)
 
-        memberships = session.scalars(select(KnowledgeSetMember.ks_id).where(
-            KnowledgeSetMember.document_version_id == attachment_id,
-            KnowledgeSetMember.status == "ACTIVE",
-        )).all()
-        if not AuthorizationService.granted_resource_ids(
-            session, user_id, "KNOWLEDGE_SET", memberships
-        ):
-            raise ApiError("AUTH-1403")
+        self.require_document_access(session, user_id, attachment_id)
 
         try:
             return read_original(version.minio_key)
@@ -1119,10 +1124,21 @@ class KnowledgeService:
     def list_documents(
         self, session: Any, *, status: str | None = None, page: int = 1,
         page_size: int = 20, knowledge_set_id: int | None = None,
+        reader_id: int | None = None,
     ) -> dict:
-
         cond = "WHERE 1=1"
         params: dict[str, Any] = {}
+        if reader_id is not None:
+            candidates = [knowledge_set_id] if knowledge_set_id else session.scalars(select(KnowledgeSet.ks_id)).all()
+            allowed = AuthorizationService.granted_resource_ids(session, reader_id, "KNOWLEDGE_SET", candidates)
+            if not allowed:
+                return {"items": [], "page": page, "page_size": page_size, "total": 0}
+            params["allowed"] = allowed
+            cond += (
+                " AND v.status = 'PUBLISHED' AND v.active_document_id IS NOT NULL"
+                " AND EXISTS (SELECT 1 FROM knowledge_set_member m"
+                " WHERE m.document_version_id = v.doc_version_id AND m.status = 'ACTIVE'"
+                " AND m.ks_id = ANY(:allowed))")
         if status:
             cond += " AND v.status = :st"
             params["st"] = status
@@ -1154,6 +1170,8 @@ class KnowledgeService:
             item = dict(r)
             raw = item.get("ks_ids")
             item["ks_ids"] = [int(x) for x in str(raw).split(",") if x] if raw else []
+            if reader_id is not None:
+                item["ks_ids"] = [key for key in item["ks_ids"] if key in allowed]
             items.append(item)
         return {"items": items, "page": page,
                 "page_size": page_size, "total": int(total)}
@@ -1289,6 +1307,7 @@ class KnowledgeService:
     def list_knowledge_sets(
         self, session: Any, *, status: str | None = "ACTIVE",
         include_disabled: bool = False, keyword: str | None = None,
+        reader_id: int | None = None,
     ) -> list[dict]:
         """知识集列表（含成员数/文档数与外部引用数，供管理页与下拉复用）。
 
@@ -1307,6 +1326,10 @@ class KnowledgeService:
                 stmt = stmt.where(KnowledgeSet.name.like(like))
         rows = session.execute(
             stmt.order_by(KnowledgeSet.ks_id)).scalars().all()
+        if reader_id is not None:
+            allowed = set(AuthorizationService.granted_resource_ids(
+                session, reader_id, "KNOWLEDGE_SET", [row.ks_id for row in rows]))
+            rows = [row for row in rows if row.ks_id in allowed]
         counts = self._member_counts(session)
         return [self._ks_view(session, r, counts) for r in rows]
 
@@ -1328,8 +1351,7 @@ class KnowledgeService:
         分类只能引用 `knowledge_category` 里已启用的字典项（M4-64），
         同时把分类名写入 `category` 快照列，列表/搜索无需 join。
 
-        创建者自动获得本知识库的 DATA 维度授权（resource_grant）：检索/问答按
-        用户授权裁剪，若不自动授权，创建者本人也检索不到自己刚建的库。
+        新库由角色管理员明确分配检索范围。
         """
 
         clean_name = _require_ks_name(name)
@@ -1344,26 +1366,11 @@ class KnowledgeService:
         )
         session.add(ks)
         session.flush()
-        if owner_user_id:
-            self._grant_owner(session, int(owner_user_id), int(ks.ks_id),
-                              created_by=created_by)
         record(session, event_code="knowledge_set_created",
                subject_type="knowledge", subject_id=ks.public_id,
                object_type="knowledge_set", object_id=str(ks.ks_id),
                detail={"name": ks.name}, created_by=created_by)
         return self._ks_view(session, ks, {})
-
-    @staticmethod
-    def _grant_owner(session: Any, user_id: int, ks_id: int, *,
-                     created_by: str = "api") -> None:
-        """幂等写入 USER×KNOWLEDGE_SET 授权（经授权服务，禁止直接依赖其 models）。"""
-        from backend.core.modules.authorization.service import AuthorizationService
-
-        AuthorizationService.ensure_user_resource_grant(
-            session, user_id=int(user_id), grant_dim="DATA",
-            resource_type="KNOWLEDGE_SET", resource_id=int(ks_id),
-            operator=created_by,
-        )
 
     def update_knowledge_set(
         self, session: Any, ks_id: int, values: dict, *,
@@ -1454,6 +1461,8 @@ class KnowledgeService:
         # 先删历史成员行（REMOVED），再删知识集本体；无 FK，顺序仅为可读性。
         session.execute(
             text("DELETE FROM knowledge_set_member WHERE ks_id = :i"), {"i": ks_id})
+        from backend.core.modules.authorization.service import AuthorizationService
+        AuthorizationService.purge_resource_grants(session, "KNOWLEDGE_SET", ks_id, operator=deleted_by)
         session.delete(ks)
         session.flush()
         record(session, event_code="knowledge_set_deleted",

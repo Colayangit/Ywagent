@@ -18,7 +18,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from sqlalchemy import func, select, text
+from sqlalchemy import select, text
 
 from backend.core.modules.audit.service import record
 from backend.core.modules.authorization.service import AuthorizationService
@@ -141,7 +141,21 @@ def _svc() -> AssistantService:
 class AssistantService:
     """assistant_config 编制/发布/活动快照（03 §16）。"""
 
-    @transactional()
+    _PROMPT_OVERRIDE_KEYS = (
+        "decisionRole", "continuationRole",
+        "composeDialog", "composeQa", "composeReport",
+    )
+
+    @staticmethod
+    def _clean_prompt_overrides(overrides: dict[str, object]) -> dict[str, str]:
+        """提示词口径覆盖：白名单键 + 长度上限；空值删除（回退内置默认）。"""
+        out: dict[str, str] = {}
+        for key in AssistantService._PROMPT_OVERRIDE_KEYS:
+            val = str(overrides.get(key) or "").strip()
+            if val:
+                out[key] = val[:4000]
+        return out
+
     def save_draft(
         self, *, name: str, capability_routes: dict[str, str],
         knowledge_set_ids: list[int], tool_enabled: dict[str, Any],
@@ -149,6 +163,7 @@ class AssistantService:
         rule_set_id: int | None = None,
         tool_set_id: int | None = None, expected_revision: int | None = None,
         conversation_policy: dict[str, Any] | None = None,
+        prompt_overrides: dict[str, Any] | None = None,
         operator: str = "api",
     ) -> dict:
         """保存草稿：config_id 缺省新建 DRAFT；存在则全量覆盖 + revision 递增。
@@ -185,6 +200,8 @@ class AssistantService:
             cfg.tool_set_id = tool_set_id
             cfg.tool_enabled_json = dict(tool_enabled or {})
             cfg.prompt_template_ref = prompt_template_ref
+            if prompt_overrides is not None:
+                cfg.prompt_overrides_json = self._clean_prompt_overrides(prompt_overrides)
             if conversation_policy is not None:
                 cfg.conversation_policy_json = normalize_policy(
                     conversation_policy, base=cfg.conversation_policy_json or {})
@@ -201,6 +218,7 @@ class AssistantService:
             tool_set_id=tool_set_id,
             tool_enabled_json=dict(tool_enabled or {}),
             prompt_template_ref=prompt_template_ref,
+            prompt_overrides_json=self._clean_prompt_overrides(prompt_overrides or {}),
             conversation_policy_json=normalize_policy(conversation_policy or {}),
             status="DRAFT", created_by=operator, updated_by=operator,
         )
@@ -265,6 +283,7 @@ class AssistantService:
             "tool_set": self._snapshot_tool_set(session, cfg.tool_set_id),
             "tool_enabled": dict(cfg.tool_enabled_json or {}),
             "prompt_template_ref": cfg.prompt_template_ref,
+            "prompt_overrides": dict(cfg.prompt_overrides_json or {}),
             "conversation_policy": normalize_policy(cfg.conversation_policy_json or {}),
             # 模板正文随发布快照冻结（版本不可变；回滚取回同一模板）
             "prompt_template": prompt["template"] if prompt else None,
@@ -286,14 +305,30 @@ class AssistantService:
 
     @transactional()
     def active_snapshot(self) -> dict | None:
-        """活动发布快照（指针投影）：无活动发布返回 None（agent 走内置默认）。"""
+        """活动发布快照（指针投影）：无活动发布返回 None（agent 走内置默认）。
+
+        M4-77：已下架的智能体保留发布指针（便于原版本恢复），投影时按
+        assistant_config.status 跳过，回退到上一个仍启用的已发布对象。
+        """
         session = current_session()
         assert session is not None
-        pointer = ReleaseService().latest_pointer(OBJECT_TYPE_ASSISTANT)
-        if pointer is None:
-            return None
-        rel = ReleaseService().get_release(int(pointer["release_id"]))
-        snap = dict(rel.get("snapshot_json") or {})
+        from backend.core.modules.assistant.models import AssistantConfig
+
+        excluded: list[str] = []
+        while True:
+            pointer = ReleaseService().latest_pointer(
+                OBJECT_TYPE_ASSISTANT, exclude_refs=excluded)
+            if pointer is None:
+                return None
+            rel = ReleaseService().get_release(int(pointer["release_id"]))
+            snap = dict(rel.get("snapshot_json") or {})
+            cfg_id = snap.get("config_id")
+            if cfg_id is not None:
+                cfg = session.get(AssistantConfig, int(cfg_id))
+                if cfg is None or cfg.status == "DISABLED":
+                    excluded.append(str(pointer["object_ref"]))
+                    continue
+            break
         # 历史脏数据：能力路由里可能存了字符串 "null"（等于未配置），清掉走平台默认。
         snap["capability_routes"] = _clean_capability_routes(snap.get("capability_routes"))
         configured_sets = [int(k) for k in (snap.get("knowledge_set_ids") or [])]
@@ -378,6 +413,7 @@ class AssistantService:
             "tool_set_id": cfg.tool_set_id,
             "tool_enabled": dict(cfg.tool_enabled_json or {}),
             "prompt_template_ref": cfg.prompt_template_ref,
+            "prompt_overrides": dict(cfg.prompt_overrides_json or {}),
             "conversation_policy": normalize_policy(cfg.conversation_policy_json or {}),
             "status": cfg.status, "revision": int(cfg.revision),
         }
@@ -522,28 +558,37 @@ class AssistantService:
 
     @transactional()
     def delete_config(self, config_id: int, *, operator: str = "api") -> dict:
-        """删除智能体草稿。已有发布记录（含历史版本）时拒绝：release_record 不可变，
-        删除后活动指针/历史会悬空，因此只允许删除从未发布过的 DRAFT。"""
+        """删除智能体：草稿可直接删；已发布的必须先下架，下架后再删。
+
+        删除已下架（DISABLED）对象时，一并清理它自己的活动指针、激活历史与
+        发布快照，避免留下指向已不存在对象的悬空行；删除动作写 audit_log 留痕。
+        """
         session = current_session()
         assert session is not None
-        from backend.core.modules.release.models import ReleaseRecord
-
         cfg = self._get_config_row(config_id)
-        releases = int(session.scalar(
-            select(func.count()).select_from(ReleaseRecord).where(
-                ReleaseRecord.object_type == OBJECT_TYPE_ASSISTANT,
-                ReleaseRecord.object_ref == str(int(config_id)),
-            )
-        ) or 0)
-        if releases or cfg.status != "DRAFT":
+        ref = str(int(config_id))
+        releases = ReleaseService().list_releases(OBJECT_TYPE_ASSISTANT, ref)
+        if cfg.status == "PUBLISHED":
             raise ApiError(
                 "COMMON-0409",
-                "已发布的智能体不能删除（存在不可变发布记录）",
+                "已发布的智能体不能直接删除，请先下架",
                 details={
                     "resource": "assistant_config", "id": int(config_id),
-                    "reason": "published", "releases": releases,
+                    "reason": "published", "releases": len(releases),
+                    "hint": "点击卡片上的下架开关，下架后再删除",
                 },
             )
+        if cfg.status != "DRAFT" and cfg.status != "DISABLED":
+            raise ApiError(
+                "COMMON-0409",
+                "当前状态的智能体不能删除",
+                details={"resource": "assistant_config", "id": int(config_id),
+                         "reason": f"status={cfg.status}"},
+            )
+        if releases:
+            ReleaseService().purge_object(OBJECT_TYPE_ASSISTANT, ref)
+        AuthorizationService.purge_resource_grants(
+            session, "ASSISTANT", int(config_id), operator=operator)
         public_id = cfg.public_id
         name = cfg.name
         session.delete(cfg)
@@ -552,9 +597,80 @@ class AssistantService:
             session, event_code="assistant_config_deleted",
             subject_type="ASSISTANT", subject_id=public_id,
             object_type="assistant_config", object_id=str(int(config_id)),
-            detail={"name": name}, created_by=operator,
+            detail={"name": name, "releases": len(releases),
+                    "offline": cfg.status == "DISABLED"},
+            created_by=operator,
         )
-        return {"config_id": int(config_id), "deleted": True}
+        return {"config_id": int(config_id), "deleted": True,
+                "releases": len(releases)}
+
+    @transactional()
+    def disable_config(self, config_id: int, *, operator: str = "api") -> dict:
+        """下架已发布智能体（M4-77）：status → DISABLED，保留发布指针与历史。
+
+        下架后 active_snapshot 跳过该对象（对话回落内置默认或上一个启用智能体）；
+        指针保留使「启用」可以原版本恢复，不需要重新发布。
+        """
+        session = current_session()
+        assert session is not None
+        cfg = self._get_config_row(config_id)
+        if cfg.status == "DISABLED":
+            return {**self._view(cfg), "changed": False}
+        if cfg.status != "PUBLISHED":
+            raise ApiError(
+                "COMMON-0409", "只有已发布的智能体才能下架",
+                details={"resource": "assistant_config", "id": int(config_id),
+                         "reason": "not_published", "status": cfg.status},
+            )
+        active_release = ReleaseService().active_release_id(
+            OBJECT_TYPE_ASSISTANT, str(int(config_id)))
+        if active_release is None:
+            raise ApiError(
+                "COMMON-0409", "该智能体没有生效中的发布版本，请重新发布",
+                details={"resource": "assistant_config", "id": int(config_id),
+                         "reason": "no_active_release"},
+            )
+        cfg.status = "DISABLED"
+        cfg.updated_at = utcnow()
+        cfg.updated_by = operator
+        session.flush()
+        record(
+            session, event_code="assistant_config_disabled",
+            subject_type="ASSISTANT", subject_id=cfg.public_id,
+            object_type="assistant_config", object_id=str(int(config_id)),
+            detail={"name": cfg.name, "release_id": int(active_release)},
+            created_by=operator,
+        )
+        return {**self._view(cfg), "changed": True}
+
+    @transactional()
+    def enable_config(self, config_id: int, *, operator: str = "api") -> dict:
+        """重新启用已下架智能体：status → PUBLISHED（沿用原发布指针与版本）。"""
+        session = current_session()
+        assert session is not None
+        cfg = self._get_config_row(config_id)
+        if cfg.status != "DISABLED":
+            return {**self._view(cfg), "changed": False}
+        active_release = ReleaseService().active_release_id(
+            OBJECT_TYPE_ASSISTANT, str(int(config_id)))
+        if active_release is None:
+            raise ApiError(
+                "COMMON-0409", "该智能体没有可恢复的发布版本，请重新发布",
+                details={"resource": "assistant_config", "id": int(config_id),
+                         "reason": "no_active_release"},
+            )
+        cfg.status = "PUBLISHED"
+        cfg.updated_at = utcnow()
+        cfg.updated_by = operator
+        session.flush()
+        record(
+            session, event_code="assistant_config_enabled",
+            subject_type="ASSISTANT", subject_id=cfg.public_id,
+            object_type="assistant_config", object_id=str(int(config_id)),
+            detail={"name": cfg.name, "release_id": int(active_release)},
+            created_by=operator,
+        )
+        return {**self._view(cfg), "changed": True}
 
     def _get_config_row(self, config_id: int) -> Any:
         session = current_session()
@@ -595,6 +711,51 @@ class AssistantService:
 
 # ---- shared/contracts 契约实现（组合根绑定；agent 禁 import core） ---------------
 
+@transactional()
+def authorized_assistant(user_id: int, tool: str | None = None) -> dict:
+    from backend.core.modules.assistant.models import ToolSet
+    from backend.shared.contracts.contracts import DEFAULT_TOOL_NAMES
+
+    session = current_session()
+    snapshot = _svc().active_snapshot()
+    if not snapshot or not snapshot.get("config_id"):
+        raise ApiError("AGENT-1421", details={"reason": "no_active_assistant"})
+    granted = AuthorizationService.granted_resource_ids
+    if not granted(session, user_id, "ASSISTANT", [snapshot["config_id"]]):
+        raise ApiError("AUTH-1403", details={"reason": "assistant_not_granted"})
+    has_knowledge = bool(snapshot.get("knowledge_set_ids"))
+    snapshot["knowledge_set_ids"] = granted(
+        session, user_id, "KNOWLEDGE_SET", snapshot.get("knowledge_set_ids") or [])
+    bound = snapshot.get("tool_set_id")
+    query = select(ToolSet).where(ToolSet.status == "ACTIVE")
+    if bound is not None:
+        query = query.where(ToolSet.tool_set_id == int(bound))
+    rows = session.scalars(query).all()
+    allowed = set(granted(session, user_id, "TOOL_SET", [row.tool_set_id for row in rows]))
+    names = {name for row in rows if row.tool_set_id in allowed for name in row.tools_json or []}
+    switches = snapshot.get("tool_enabled") or {}
+    if bound is not None:
+        names.intersection_update((snapshot.get("tool_set") or {}).get("tools") or [])
+    else:
+        names.intersection_update(name for name, enabled in switches.items() if enabled is True)
+    names = {name for name in names if switches.get(name, True) is True}
+    if not has_knowledge:
+        snapshot["retrieval_notice"] = "当前智能体未绑定知识库。"
+    elif not snapshot["knowledge_set_ids"]:
+        snapshot["retrieval_notice"] = "当前角色没有可检索的已启用知识库。"
+    elif "knowledge.search" not in names:
+        configured_tools = (snapshot.get("tool_set") or {}).get("tools") or []
+        configured = ("knowledge.search" in configured_tools if bound is not None
+                      else switches.get("knowledge.search") is True)
+        snapshot["retrieval_notice"] = ("当前角色没有知识检索工具权限。"
+                                        if configured and switches.get("knowledge.search", True)
+                                        else "当前智能体未启用知识检索工具。")
+    if tool is not None and tool not in names:
+        raise ApiError("AUTH-1403", details={"reason": "tool_not_granted", "tool": tool})
+    snapshot["tool_enabled"] = {name: name in names for name in set(DEFAULT_TOOL_NAMES) | switches.keys() | names}
+    return snapshot
+
+
 def assistant_config_contract_impl() -> dict | None:
     """contracts.resolve_assistant_config 绑定实现：活动发布快照（无则 None）。"""
     return _svc().active_snapshot()
@@ -617,7 +778,15 @@ class RetrievalPort:
 
         auth = AuthorizationService()
         ctx = auth.resolve_auth_context(run_token)   # AUTH-1403 deny-only
-        configured = [int(k) for k in (req.get("knowledge_set_ids") or [])]
+        if "tool:knowledge:read" not in ctx.permission_codes:
+            return {"citations": [], "items": [], "degraded": ["scope_unavailable"], "total": 0,
+                    "knowledge_set_scope": [], "summary": "当前角色没有知识检索权限。"}
+        active = authorized_assistant(ctx.user_id)
+        if active.get("retrieval_notice"):
+            return {"citations": [], "items": [], "degraded": ["scope_unavailable"], "total": 0,
+                    "knowledge_set_scope": [], "summary": active["retrieval_notice"]}
+        configured = [int(k) for k in (req.get("knowledge_set_ids") or [])
+                      if active["tool_enabled"].get("knowledge.search") and int(k) in active["knowledge_set_ids"]]
         query = str(req.get("query") or "")
         top_k = int(req.get("top_k") or 8)
 
@@ -664,7 +833,11 @@ class KnowledgeToolPort:
 
         auth = AuthorizationService()
         ctx = auth.resolve_auth_context(run_token)
-        configured = [int(k) for k in (knowledge_set_ids or []) if str(k).strip().lstrip("-").isdigit()]
+        if "tool:knowledge:read" not in ctx.permission_codes:
+            raise ApiError("AUTH-1403")
+        active = authorized_assistant(ctx.user_id, "knowledge.search")
+        configured = [int(k) for k in knowledge_set_ids or [] if str(k).isdigit()
+                      and int(k) in active["knowledge_set_ids"]]
 
         @transactional("REQUIRED")
         def _scope() -> list[int]:
@@ -672,7 +845,9 @@ class KnowledgeToolPort:
                 current_session(), ctx.user_id, "KNOWLEDGE_SET", configured)
 
         allowed = _scope()
-        if not allowed or not str(query).strip():
+        if not allowed:
+            raise ApiError("AUTH-1403", details={"reason": "knowledge_scope"})
+        if not str(query).strip():
             return {"total": 0, "chunks": [], "knowledge_set_scope": allowed}
 
         @transactional()

@@ -94,6 +94,7 @@ def _bind_agent_contracts() -> None:
         KnowledgeToolPort,
         RetrievalPort,
         assistant_config_contract_impl,
+        authorized_assistant,
     )
     from backend.core.modules.conversation.service import ConversationService
     from backend.core.modules.datasource.contracts import DataSourceContractAdapter
@@ -115,6 +116,7 @@ def _bind_agent_contracts() -> None:
     # M2-AG-06：只读 SQL 模板执行（参数化 + 行数/超时/脱敏）
     contracts_mod.bind_contract_impl("datasource", DataSourceContractAdapter())
     contracts_mod.bind_assistant_config(assistant_config_contract_impl)
+    contracts_mod.bind_contract_impl("authorized_assistant", authorized_assistant)
     conversations = ConversationService()
     contracts_mod.bind_conversation(conversations)
     contracts_mod.bind_contract_impl("conversation_open", conversations.open_for_message)

@@ -18,7 +18,7 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import bindparam, select, text
 
 from backend.core.modules.audit.service import AuditRecorder
 from backend.core.modules.incident.models import Incident, IncidentAlert, ReviewRecord
@@ -616,11 +616,69 @@ class IncidentService:
         )
 
     # ------------------------------------------------------------- 查询（IN-04）
+    def _asset_scope_sql(
+        self, alias: str, asset_scope: list[int] | None, params: dict[str, Any],
+    ) -> str:
+        """事件可见范围：部分授权时，事件关联的发作必须全部有映射且在范围内。
+
+        - None（通配）不过滤；[] 无可见事件；
+        - 没有 asset 映射（NULL/0）的发作需要全部范围，因此部分授权时排除。
+        """
+        if asset_scope is None:
+            return "1=1"
+        if not asset_scope:
+            return "1=0"
+        params["scope"] = list(asset_scope)
+        return (
+            f"EXISTS (SELECT 1 FROM public.incident_alert ia "
+            f"WHERE ia.incident_id = {alias}.incident_id) "
+            f"AND NOT EXISTS (SELECT 1 FROM public.incident_alert ia2 "
+            f"JOIN public.alert_episode ae ON ae.episode_id = ia2.alert_episode_id "
+            f"WHERE ia2.incident_id = {alias}.incident_id "
+            f"AND (ae.asset_id IS NULL OR ae.asset_id = 0 "
+            f"OR ae.asset_id NOT IN :scope))"
+        )
+
+    def incident_in_scope(
+        self, session: Any, incident_id: int, asset_scope: list[int] | None,
+    ) -> bool:
+        """详情/复核前的范围复验（与列表过滤同口径）。"""
+        if asset_scope is None:
+            return True
+        if not asset_scope:
+            return False
+        has_episode = session.execute(
+            text("SELECT 1 FROM public.incident_alert "
+                 "WHERE incident_id = :iid LIMIT 1"),
+            {"iid": int(incident_id)},
+        ).first()
+        if has_episode is None:
+            return False
+        bad = session.execute(
+            text(
+                "SELECT 1 FROM public.incident_alert ia "
+                "JOIN public.alert_episode ae ON ae.episode_id = ia.alert_episode_id "
+                "WHERE ia.incident_id = :iid AND (ae.asset_id IS NULL OR ae.asset_id = 0 "
+                "OR ae.asset_id NOT IN :scope) LIMIT 1"
+            ).bindparams(bindparam("scope", expanding=True)),
+            {"iid": int(incident_id), "scope": list(asset_scope)},
+        ).first()
+        return bad is None
+
+    def assert_incident_in_scope(
+        self, session: Any, incident_id: int, asset_scope: list[int] | None,
+    ) -> None:
+        """REST 层统一守卫：越出数据范围抛 AUTH-1403（与列表过滤同口径）。"""
+        if not self.incident_in_scope(session, incident_id, asset_scope):
+            raise ApiError("AUTH-1403", details={
+                "reason": "asset_scope", "incident_id": int(incident_id)})
+
     def list_incidents(
         self, session: Any, *, status: str | None = None, business: str | None = None,
         page: int = 1, page_size: int = 20,
+        asset_scope: list[int] | None = None,
     ) -> dict:
-        """分页查询（filter status/business）。"""
+        """分页查询（filter status/business；按 ASSET 数据范围裁剪）。"""
         cond = ["1=1"]
         params: dict[str, Any] = {}
         if status:
@@ -629,12 +687,18 @@ class IncidentService:
         if business:
             cond.append("business = :business")
             params["business"] = business
+        cond.append(self._asset_scope_sql("incident", asset_scope, params))
         where = " AND ".join(cond)
+
+        def _stmt(sql: str):
+            stmt = text(sql)
+            return stmt.bindparams(bindparam("scope", expanding=True)) if asset_scope else stmt
+
         total = session.execute(
-            text(f"SELECT count(*) FROM public.incident WHERE {where}"), params
+            _stmt(f"SELECT count(*) FROM public.incident WHERE {where}"), params
         ).scalar()
         rows = session.execute(
-            text(
+            _stmt(
                 f"SELECT incident_id, public_id, biz_no, status, revision, "
                 f"evidence_revision, review_status, business, environment, title, "
                 f"first_alert_at, recovered_at, cluster_fingerprint "
@@ -649,6 +713,7 @@ class IncidentService:
     def list_review_cases(
         self, session: Any, *, keyword: str | None = None,
         page: int = 1, page_size: int = 20,
+        asset_scope: list[int] | None = None,
     ) -> dict:
         """已复核案例分页（M3-04 知识入库下拉；review_record ⋈ incident）。"""
         cond = ["1=1"]
@@ -658,16 +723,22 @@ class IncidentService:
                 "(i.title ILIKE :kw OR i.biz_no ILIKE :kw OR r.actual_root_cause ILIKE :kw)"
             )
             params["kw"] = f"%{keyword.strip()}%"
+        cond.append(self._asset_scope_sql("i", asset_scope, params))
         where = " AND ".join(cond)
         base = (
             "FROM public.review_record r JOIN public.incident i "
             "ON i.incident_id = r.incident_id"
         )
+
+        def _stmt(sql: str):
+            stmt = text(sql)
+            return stmt.bindparams(bindparam("scope", expanding=True)) if asset_scope else stmt
+
         total = session.execute(
-            text(f"SELECT count(*) {base} WHERE {where}"), params
+            _stmt(f"SELECT count(*) {base} WHERE {where}"), params
         ).scalar()
         rows = session.execute(
-            text(
+            _stmt(
                 "SELECT r.review_id, r.reviewer, r.actual_root_cause, r.cause_code, "
                 f"r.created_at, r.incident_id, i.public_id AS incident_public_id, "
                 f"i.biz_no, i.title, i.business, i.environment {base} "
@@ -678,8 +749,14 @@ class IncidentService:
         return {"total": int(total or 0), "page": page, "page_size": page_size,
                 "items": [dict(r) for r in rows]}
 
-    def get_incident(self, session: Any, incident_id: int) -> dict:
-        """详情：事件 + 发作列表（含各发作最新状态）。"""
+    def get_incident(
+        self, session: Any, incident_id: int,
+        asset_scope: list[int] | None = None,
+    ) -> dict:
+        """详情：事件 + 发作列表（含各发作最新状态）；越出数据范围拒绝。"""
+        if not self.incident_in_scope(session, incident_id, asset_scope):
+            raise ApiError("AUTH-1403", details={
+                "reason": "asset_scope", "incident_id": incident_id})
         incident = session.execute(
             select(Incident).where(Incident.incident_id == incident_id)
         ).scalar_one_or_none()

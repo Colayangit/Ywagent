@@ -6,6 +6,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from 'vue'
 import { makeRequestId, request } from '@/api/client'
 import { cancelRun as cancelRunApi, selectCandidateSet } from '@/api/endpoints'
+import type { Citation } from '@/api/types'
+import CitationDetail from '@/components/chat/CitationDetail.vue'
 import WorkspacePanel from '@/components/layout/WorkspacePanel.vue'
 import MessageStream from '@/components/chat/MessageStream.vue'
 import Composer from '@/components/chat/Composer.vue'
@@ -20,10 +22,18 @@ const incident = useIncidentStore()
 const runDrawerOpen = ref(false)
 const useMock = (import.meta.env.VITE_USE_MOCK ?? 'false').toLowerCase() === 'true'
 const error = ref('')
+/* 智能体未发布/已下架（AGENT-1421）：禁用输入并引导去配置页启用 */
+const assistantUnavailable = ref(false)
+function isAssistantUnavailable(err: unknown): boolean {
+  const code = (err as { code?: string })?.code
+    || (err as { data?: { code?: string } })?.data?.code
+    || ''
+  return code === 'AGENT-1421' || (err instanceof Error && err.message.includes('智能体未发布或已下架'))
+}
 const submitting = ref(false)
 const resuming = ref(false)
 const disconnected = ref(false)
-const workHidden = ref(false)
+const workHidden = ref(true)   // 默认收起：发送/运行不自动弹出
 const workDock = ref<HTMLElement | null>(null)
 let handle: SseHandle | null = null
 let subscribeGen = 0
@@ -92,8 +102,10 @@ onUnmounted(() => {
 
 watch([hasWork, workHidden], () => nextTick(() => syncDock(true)))
 
+const source = ref<Citation | null>(null)
+watch(() => session.sessionId, () => { source.value = null })
+
 async function onSend(text: string) {
-  workHidden.value = false
   if (!useMock) {
     if (submitting.value || session.runStatus === 'running') return
     error.value = ''
@@ -110,7 +122,10 @@ async function onSend(text: string) {
       session.sendUser(text)
       subscribeRun(result.runId)
     } catch (err) {
-      error.value = err instanceof Error ? err.message : '无法发送消息'
+      assistantUnavailable.value = isAssistantUnavailable(err)
+      error.value = (err as { code?: string })?.code === 'AUTH-1403'
+        ? '当前角色没有对话权限或未获授权使用当前智能体，请联系管理员。'
+        : err instanceof Error ? err.message : '无法发送消息'
     } finally {
       submitting.value = false
     }
@@ -131,7 +146,6 @@ async function onSend(text: string) {
 
 function subscribeRun(runId: string, opts: { resume?: boolean; cursor?: number } = {}) {
   const gen = ++subscribeGen
-  workHidden.value = false
   if (opts.resume) session.runStatus = 'running'
   else session.beginRun(runId)
   disconnected.value = false
@@ -241,12 +255,17 @@ async function cancelRun() {
         </div>
       </header>
 
-      <MessageStream @select-candidate="selectCandidate" @suggest="onSend" />
+      <MessageStream @select-candidate="selectCandidate" @suggest="onSend" @cite="source = $event" />
       <p v-if="error" role="alert" class="chat-error">{{ error }}</p>
+      <div v-if="assistantUnavailable" class="chat-unavailable" role="status">
+        <span>智能体已下架或尚未发布，对话暂不可用。</span>
+        <router-link to="/assistant-config" class="chat-unavailable-link">去智能体配置启用 →</router-link>
+      </div>
+      <CitationDetail v-if="source" :source="source" @close="source = null" />
       <RunDrawer v-model:open="runDrawerOpen" :run-id="session.runId" />
       <Composer
         :centered="isEmptyChat"
-        :disabled="session.runStatus === 'running' || submitting"
+        :disabled="session.runStatus === 'running' || submitting || assistantUnavailable"
         :busy="session.runStatus === 'running'"
         @send="onSend"
         @stop="cancelRun"
@@ -260,8 +279,17 @@ async function cancelRun() {
       :aria-hidden="!workOpen"
       :inert="!workOpen ? true : undefined"
     >
-      <WorkspacePanel @collapse="workHidden = true" />
+      <WorkspacePanel @cite="source = $event" @collapse="workHidden = true" />
     </div>
+    <button
+      v-if="workHidden"
+      class="work-edge"
+      type="button"
+      :class="{ live: session.runStatus === 'running' }"
+      @click="workHidden = false"
+    >
+      运行工作区
+    </button>
   </div>
 </template>
 
@@ -305,6 +333,27 @@ async function cancelRun() {
 .ghost-btn.danger:hover { color: var(--sev); border-color: rgba(229, 134, 127, 0.3); }
 .ghost-btn:disabled { opacity: 0.5; }
 .rail-open { display: inline-flex; align-items: center; gap: 3px; margin-right: 2px; }
+.chat-unavailable {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 auto 10px;
+  padding: 10px 14px;
+  border: 1px solid var(--line-hi);
+  border-left: 2px solid var(--warn);
+  border-radius: 8px;
+  background: var(--panel-2);
+  font-size: 13px;
+  color: var(--txt-2);
+  max-width: 720px;
+}
+.chat-unavailable-link {
+  color: var(--acc);
+  text-decoration: none;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.chat-unavailable-link:hover { text-decoration: underline; }
 .chat-error {
   position: absolute;
   left: 50%;
@@ -330,6 +379,15 @@ async function cancelRun() {
   visibility: hidden;
   border-left: 1px solid rgba(187, 188, 203, 0.09);
 }
+
+.work-edge {
+  flex: none; width: 26px; align-self: stretch; margin: 8px 6px 8px 0;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--panel);
+  color: var(--txt-3); font-size: 12px; writing-mode: vertical-rl; letter-spacing: 2px;
+  cursor: pointer;
+}
+.work-edge:hover { color: var(--txt); border-color: var(--acc); }
+.work-edge.live { color: var(--acc); border-color: var(--acc); }
 
 @media (max-width: 900px) {
   .chat-top { padding: 0 12px; }

@@ -55,6 +55,8 @@ PLATFORM: tuple[PermissionCode, ...] = (
                    "新建角色、分配权限、给用户绑定角色"),
     PermissionCode("audit:read", "审计查询", "M0", "审计日志",
                    "查询操作日志、登录记录与权限变更"),
+    PermissionCode("audit:manage", "审计管理", "M0", "审计日志",
+                   "删除操作日志（单条或按时间段批量清理）"),
     PermissionCode("datasource:manage", "数据源管理", "M1", "数据源与接入",
                    "数据源管理总入口（含查询与维护）"),
     PermissionCode("datasource:read", "数据源查询", "M1", "数据源与接入",

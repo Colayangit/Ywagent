@@ -89,3 +89,36 @@ class AuditLogService:
             .order_by(AuditLog.event_code.asc()).limit(limit)
         ).scalars().all()
         return [str(code) for code in rows]
+
+    def delete_log(self, session: Any, log_id: int, *, operator: str = "api") -> None:
+        """删除单条操作日志。不存在时静默成功（幂等）。"""
+        from sqlalchemy import delete as sa_delete
+
+        from backend.core.modules.audit.models import AuditLog
+
+        session.execute(sa_delete(AuditLog).where(AuditLog.log_id == int(log_id)))
+
+    def delete_range(self, session: Any, *, start: Any, end: Any,
+                     operator: str = "api") -> int:
+        """按时间段批量删除操作日志（含边界），返回删除条数。"""
+        from sqlalchemy import delete as sa_delete
+
+        from backend.core.modules.audit.models import AuditLog
+
+        result = session.execute(
+            sa_delete(AuditLog).where(
+                AuditLog.created_at >= start,
+                AuditLog.created_at <= end,
+            ))
+        return int(getattr(result, "rowcount", 0) or 0)
+
+    def delete_by_user(self, session: Any, created_by: str, *, operator: str = "api") -> int:
+        """按操作者用户名批量删除操作日志，返回删除条数。"""
+        from sqlalchemy import delete as sa_delete
+
+        from backend.core.modules.audit.models import AuditLog
+
+        result = session.execute(
+            sa_delete(AuditLog).where(AuditLog.created_by == created_by))
+        return int(getattr(result, "rowcount", 0) or 0)
+

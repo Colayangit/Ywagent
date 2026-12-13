@@ -66,8 +66,10 @@ def list_templates(
     def _run() -> dict:
         from backend.shared.persistence.base import current_session
 
+        session = current_session()
         return DataSourceService.list_templates(
-            current_session(), status=status, page=page, page_size=page_size)
+            session, status=status, page=page, page_size=page_size,
+            allowed_ids=DataSourceService.visible_scope(session, user.user_id))
 
     data = _run()
     return {"data": [_to_dict(r) for r in data["items"]],
@@ -84,8 +86,10 @@ def create_template(
     def _run() -> dict:
         from backend.shared.persistence.base import current_session
 
+        session = current_session()
+        DataSourceService.assert_visible(session, user.user_id, body.datasource_id)
         row = DataSourceService.create_template(
-            current_session(), code=body.code, datasource_id=body.datasource_id,
+            session, code=body.code, datasource_id=body.datasource_id,
             sql_text=body.sql_text, params_schema_json=body.params_schema_json,
             max_rows=body.max_rows, timeout_s=body.timeout_s,
             mask_columns_json=body.mask_columns_json, status=body.status,
@@ -106,7 +110,10 @@ def get_template(
     def _run() -> dict:
         from backend.shared.persistence.base import current_session
 
-        return _to_dict(DataSourceService.get_template(current_session(), code))
+        session = current_session()
+        row = DataSourceService.get_template(session, code)
+        DataSourceService.assert_visible(session, user.user_id, int(row.datasource_id))
+        return _to_dict(row)
 
     return {"data": _run()}
 
@@ -123,8 +130,14 @@ def update_template(
 
         values = {k: v for k, v in body.model_dump().items()
                   if k != "expected_revision" and v is not None}
+        session = current_session()
+        current = DataSourceService.get_template(session, code)
+        DataSourceService.assert_visible(session, user.user_id, int(current.datasource_id))
+        if values.get("datasource_id") is not None:
+            DataSourceService.assert_visible(
+                session, user.user_id, int(values["datasource_id"]))
         row = DataSourceService.update_template(
-            current_session(), code, values=values,
+            session, code, values=values,
             expected_revision=body.expected_revision,
             updated_by=user.username or "api",
         )
@@ -142,8 +155,11 @@ def delete_template(
     def _run() -> None:
         from backend.shared.persistence.base import current_session
 
+        session = current_session()
+        row = DataSourceService.get_template(session, code)
+        DataSourceService.assert_visible(session, user.user_id, int(row.datasource_id))
         DataSourceService.delete_template(
-            current_session(), code, deleted_by=user.username or "api")
+            session, code, deleted_by=user.username or "api")
 
     _run()
     return {"data": {"deleted": code}}

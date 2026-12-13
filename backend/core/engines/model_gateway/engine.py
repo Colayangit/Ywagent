@@ -306,12 +306,81 @@ class ModelGateway:
             "latency_ms": latency_ms,
         }
 
+    def chat_stream_parts(
+        self, messages: list[dict], *, route_key: str | None = None,
+        usage_ctx: dict[str, Any] | None = None, **kw: Any,
+    ) -> Iterator[tuple[str, str]]:
+        """SSE 增量迭代器（带类型）：yield (kind, text)，kind ∈ {reasoning, content}。
+
+        思考型模型（qwen3.6 等）的推理增量以 reasoning_content 下发，
+        本方法原样透传，由调用方决定展示策略；usage 落库语义同 chat_stream。
+        """
+        route = self.resolve(CAPABILITY_CHAT, route_key)
+        started = time.monotonic()
+        payload: dict[str, Any] = {
+            "model": route.model_name, "messages": messages, "stream": True,
+        }
+        if route.max_tokens is not None:
+            payload["max_tokens"] = route.max_tokens
+        else:
+            # 输出护栏：路由未配置时兜底默认上限（决策层改造，审计 P1-11）
+            payload["max_tokens"] = getattr(self._settings, "llm_max_tokens_default", 2048)
+        if route.temperature is not None:
+            payload["temperature"] = route.temperature
+        payload.update(kw)
+        client = self._client_factory(route.base_url, "model")
+        self._breaker_check(route)
+        prompt_est = _estimate_tokens(json.dumps(messages, ensure_ascii=False))
+        completion_chars = 0
+        try:
+            with client.stream(
+                "POST",
+                f"{route.base_url.rstrip('/')}/chat/completions",
+                json=payload,
+                headers=self._headers(route),
+            ) as resp:
+                if resp.status_code >= 300:
+                    _raise_unavailable("chat_stream_parts", resp.status_code)
+                for line in resp.iter_lines():
+                    if not line or not line.startswith("data:"):
+                        continue
+                    data = line[len("data:"):].strip()
+                    if data == "[DONE]":
+                        break
+                    chunk = json.loads(data)
+                    delta = ((chunk.get("choices") or [{}])[0].get("delta") or {})
+                    reasoning = delta.get("reasoning_content") or ""
+                    if reasoning:
+                        completion_chars += len(reasoning)
+                        yield "reasoning", reasoning
+                    piece = delta.get("content") or ""
+                    if piece:
+                        completion_chars += len(piece)
+                        yield "content", piece
+        except ApiError:
+            self._record_usage(route, CAPABILITY_CHAT, None, None, started, True,
+                               failed=True, usage_ctx=usage_ctx)
+            self._breaker_fail(route)
+            raise
+        except Exception:
+            self._record_usage(route, CAPABILITY_CHAT, None, None, started, True,
+                               failed=True, usage_ctx=usage_ctx)
+            self._breaker_fail(route)
+            raise
+        self._record_usage(route, CAPABILITY_CHAT, None,
+                           prompt_est, completion_chars, started, False,
+                           usage_ctx=usage_ctx)
+
     def chat_stream(
         self, messages: list[dict], *, route_key: str | None = None,
         usage_ctx: dict[str, Any] | None = None, **kw: Any,
     ) -> Iterator[str]:
         """同端点 stream=true：SSE 增量迭代器（SSE 消费/聚合策略在 agent 王国）。
-        全流结束后落一条 usage_log（tokens 缺失按估算）。"""
+        全流结束后落一条 usage_log（tokens 缺失按估算）。只透传正文增量。"""
+        for kind, piece in self.chat_stream_parts(
+                messages, route_key=route_key, usage_ctx=usage_ctx, **kw):
+            if kind == "content":
+                yield piece
         route = self.resolve(CAPABILITY_CHAT, route_key)
         started = time.monotonic()
         payload: dict[str, Any] = {
@@ -1141,6 +1210,70 @@ class AsyncModelGateway(ModelGateway):
                                failed=True, usage_ctx=usage_ctx)
             self._breaker_fail(route)
             raise ApiError(ERR_UNAVAILABLE, details={"op": "chat_stream", "reason": str(exc)}) from exc
+        self._record_usage(
+            route, CAPABILITY_CHAT,
+            _estimate_tokens(json.dumps(messages, ensure_ascii=False)),
+            max(1, completion_chars // _ESTIMATED_CHARS_PER_TOKEN) if completion_chars else 0,
+            started, estimated=True, usage_ctx=usage_ctx,
+        )
+        self._breaker_success(route)
+
+    async def chat_stream_parts(
+        self, messages: list[dict], *, route_key: str | None = None,
+        usage_ctx: dict[str, Any] | None = None, **kw: Any,
+    ) -> AsyncIterator[tuple[str, str]]:
+        """异步流式（带类型）：yield (kind, text)，kind ∈ {reasoning, content}。
+
+        思考型模型的推理增量（reasoning_content）原样透传，
+        由 agent 组装层决定展示策略（思考折叠面板）。
+        """
+        route = self.resolve(CAPABILITY_CHAT, route_key)
+        started = time.monotonic()
+        payload: dict[str, Any] = {"model": route.model_name, "messages": messages, "stream": True}
+        if route.max_tokens is not None:
+            payload["max_tokens"] = route.max_tokens
+        else:
+            payload["max_tokens"] = getattr(self._settings, "llm_max_tokens_default", 2048)
+        if route.temperature is not None:
+            payload["temperature"] = route.temperature
+        payload.update(kw)
+        self._breaker_check(route)
+        client = self._async_client_factory(route.base_url, "model")
+        completion_chars = 0
+        try:
+            async with client.stream(
+                "POST", f"{route.base_url.rstrip('/')}/chat/completions",
+                json=payload, headers=self._headers(route),
+            ) as resp:
+                if resp.status_code >= 300:
+                    self._breaker_fail(route)
+                    _raise_unavailable("chat_stream_parts", resp.status_code)
+                async for line in resp.aiter_lines():
+                    if not line or not line.startswith("data:"):
+                        continue
+                    data = line[len("data:"):].strip()
+                    if data == "[DONE]":
+                        break
+                    delta = ((chunk_d := json.loads(data)).get("choices") or [{}])[0].get("delta") or {}
+                    reasoning = delta.get("reasoning_content") or ""
+                    if reasoning:
+                        completion_chars += len(reasoning)
+                        yield "reasoning", reasoning
+                    piece = delta.get("content") or ""
+                    if piece:
+                        completion_chars += len(piece)
+                        yield "content", piece
+        except ApiError:
+            self._record_usage(route, CAPABILITY_CHAT, None, None, started, True,
+                               failed=True, usage_ctx=usage_ctx)
+            self._breaker_fail(route)
+            raise
+        except Exception as exc:  # noqa: BLE001
+            self._record_usage(route, CAPABILITY_CHAT, None, None, started, True,
+                               failed=True, usage_ctx=usage_ctx)
+            self._breaker_fail(route)
+            raise ApiError(ERR_UNAVAILABLE, details={
+                "op": "chat_stream_parts", "reason": str(exc)}) from exc
         self._record_usage(
             route, CAPABILITY_CHAT,
             _estimate_tokens(json.dumps(messages, ensure_ascii=False)),

@@ -84,3 +84,60 @@ def list_event_codes(
         return AuditLogService.distinct_event_codes(current_session(), limit=limit)
 
     return {"data": _run()}
+
+@router.delete("/{log_id}")
+def delete_audit_log(
+    log_id: int,
+    user: AuthContext = Depends(require_permission("audit:manage")),
+) -> dict:
+    """删除单条操作日志。"""
+
+    @transactional()
+    def _run() -> dict:
+        from backend.shared.persistence.base import current_session
+
+        AuditLogService().delete_log(current_session(), log_id,
+                                     operator=user.username)
+        return {"deleted": 1}
+
+    return {"data": _run()}
+
+
+@router.post("/delete-batch")
+def delete_audit_logs_batch(
+    body: dict,
+    user: AuthContext = Depends(require_permission("audit:manage")),
+) -> dict:
+    """批量删除操作日志：按时间段（start+end，ISO，含边界）或按操作者（created_by）。
+    二选一；同时提供时以时间段为准。"""
+
+    @transactional()
+    def _run(criteria: dict) -> dict:
+        from backend.shared.persistence.base import current_session
+
+        service = AuditLogService()
+        if "start" in criteria:
+            deleted = service.delete_range(
+                current_session(), start=criteria["start"], end=criteria["end"],
+                operator=user.username)
+        else:
+            deleted = service.delete_by_user(
+                current_session(), criteria["created_by"], operator=user.username)
+        return {"deleted": deleted}
+
+    created_by_raw = str(body.get("created_by") or "").strip()
+    start_raw = str(body.get("start") or "")
+    end_raw = str(body.get("end") or "")
+
+    if created_by_raw and not (start_raw or end_raw):
+        return {"data": _run({"created_by": created_by_raw})}
+
+    start = _parse_ts(start_raw, "start")
+    end = _parse_ts(end_raw, "end")
+    if start is None or end is None:
+        raise ApiError("COMMON-0422", details={
+            "field": "start/end", "reason": "invalid_or_missing_datetime"})
+    if start > end:
+        raise ApiError("COMMON-0422", details={
+            "field": "start", "reason": "must_not_be_after_end"})
+    return {"data": _run({"start": start, "end": end})}

@@ -324,6 +324,18 @@ class GraphAdapter:
         }
 
     # ------------------------------------------------------------ 批次读取（M3-03 拓扑浏览）
+    def asset_labels(self, build_id: int, ids: list[int] | None = None) -> dict[int, str]:
+        """授权目录只取 ID 与名称，不读取边和节点属性。"""
+        with self._session() as session:
+            rows = session.run(
+                "MATCH (n {build_id: $bid}) WHERE n.asset_id IS NOT NULL "
+                "AND ($ids IS NULL OR n.asset_id IN $ids) "
+                "RETURN n.asset_id AS asset_id, max(n.name) AS name",
+                bid=int(build_id), ids=ids,
+            )
+            return {int(row["asset_id"]): str(row["name"] or "") for row in rows
+                    if int(row["asset_id"]) > 0}
+
     def read_build(self, build_id: int, limit: int = 500) -> dict:
         """读取指定 build_id 批次的节点与边（拓扑浏览/数据预览 Tab）。
 

@@ -87,8 +87,10 @@ def list_datasources(
     def _run() -> dict:
         from backend.shared.persistence.base import current_session
 
+        session = current_session()
         return DataSourceService.list_datasources(
-            current_session(), page=page, page_size=page_size,
+            session, page=page, page_size=page_size,
+            allowed_ids=DataSourceService.visible_scope(session, user.user_id),
         )
 
     data = _run()
@@ -162,7 +164,9 @@ def list_datasource_tables(
     def _run() -> dict:
         from backend.shared.persistence.base import current_session
 
-        ds = DataSourceService.get(current_session(), datasource_id)
+        session = current_session()
+        DataSourceService.assert_visible(session, user.user_id, datasource_id)
+        ds = DataSourceService.get(session, datasource_id)
         return list_tables(ds, schema=schema, limit=limit)
 
     return {"data": _run()}
@@ -182,7 +186,9 @@ def list_datasource_columns(
     def _run() -> dict:
         from backend.shared.persistence.base import current_session
 
-        ds = DataSourceService.get(current_session(), datasource_id)
+        session = current_session()
+        DataSourceService.assert_visible(session, user.user_id, datasource_id)
+        ds = DataSourceService.get(session, datasource_id)
         return list_columns(ds, schema=schema, table=table)
 
     return {"data": _run()}
@@ -197,7 +203,9 @@ def get_datasource(
     def _run() -> dict:
         from backend.shared.persistence.base import current_session
 
-        return _to_dict(DataSourceService.get(current_session(), datasource_id))
+        session = current_session()
+        DataSourceService.assert_visible(session, user.user_id, datasource_id)
+        return _to_dict(DataSourceService.get(session, datasource_id))
 
     return {"data": _run()}
 
@@ -214,8 +222,10 @@ def update_datasource(
 
         values = {k: v for k, v in body.model_dump().items()
                   if k != "expected_revision" and v is not None}
+        session = current_session()
+        DataSourceService.assert_visible(session, user.user_id, datasource_id)
         ds = DataSourceService.update(
-            current_session(), datasource_id, values=values,
+            session, datasource_id, values=values,
             expected_revision=body.expected_revision,
             updated_by=user.username or "api",
         )
@@ -233,7 +243,9 @@ def delete_datasource(
     def _run() -> None:
         from backend.shared.persistence.base import current_session
 
-        DataSourceService.delete(current_session(), datasource_id,
+        session = current_session()
+        DataSourceService.assert_visible(session, user.user_id, datasource_id)
+        DataSourceService.delete(session, datasource_id,
                                  deleted_by=user.username or "api")
 
     _run()
@@ -249,8 +261,10 @@ def test_connection(
     def _run() -> dict:
         from backend.shared.persistence.base import current_session
 
+        session = current_session()
+        DataSourceService.assert_visible(session, user.user_id, datasource_id)
         return DataSourceService.test_connection(
-            current_session(), datasource_id, actor=user.username or "api",
+            session, datasource_id, actor=user.username or "api",
         )
 
     return {"data": _run()}
@@ -266,8 +280,10 @@ def preview_datasource(
     def _run() -> dict:
         from backend.shared.persistence.base import current_session
 
+        session = current_session()
+        DataSourceService.assert_visible(session, user.user_id, datasource_id)
         return DataSourceService.preview(
-            current_session(), datasource_id,
+            session, datasource_id,
             row_path=body.row_path if body else None,
             actor=user.username or "api",
         )
@@ -294,7 +310,9 @@ def list_sync_states(
     def _run() -> list:
         from backend.shared.persistence.base import current_session
 
-        return DataSourceService.list_sync_states(current_session(), datasource_id)
+        session = current_session()
+        DataSourceService.assert_visible(session, user.user_id, datasource_id)
+        return DataSourceService.list_sync_states(session, datasource_id)
 
     return {"data": [_sync_state_to_dict(s) for s in _run()]}
 
@@ -309,8 +327,10 @@ def sync_datasource(
     def _run() -> dict:
         from backend.shared.persistence.base import current_session
 
+        session = current_session()
+        DataSourceService.assert_visible(session, user.user_id, datasource_id)
         return DataSourceService.sync_incremental(
-            current_session(), datasource_id,
+            session, datasource_id,
             stream_key=body.stream_key if body else None,
             actor=user.username or "api",
         )

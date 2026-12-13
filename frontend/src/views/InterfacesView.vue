@@ -22,6 +22,10 @@ import {
   type PermissionDto,
 } from '@/api/endpoints'
 
+import { useActionConfirm } from '@/composables/useActionConfirm'
+
+const ask = useActionConfirm()
+
 const tab = ref<'keys' | 'tokens'>('keys')
 const keys = ref<AdminRow[]>([])
 const tokens = ref<AdminRow[]>([])
@@ -104,7 +108,7 @@ const permissionGroups = computed(() => {
 })
 
 async function revoke(row: AdminRow): Promise<void> {
-  if (!window.confirm('吊销后立即失效，确认继续？')) return
+  if (!(await ask('吊销凭证？', '吊销后凭证立即失效。', '吊销', true))) return
   try {
     if (tab.value === 'keys') await revokeApiKey(idOf(row))
     else await revokeEmbedToken(idOf(row))
@@ -243,9 +247,8 @@ async function copyValue(): Promise<void> {
   <div class="page">
     <header class="page-head">
       <div>
-        <p class="page-kicker">系统配置 · 开放接口</p>
         <h1 class="page-title">接口管理</h1>
-              </div>
+      </div>
       <BaseButton type="primary" @click="begin">{{ tab === 'keys' ? '签发 API Key' : '签发内嵌令牌' }}</BaseButton>
     </header>
 

@@ -19,8 +19,6 @@ export function escapeHtml(input: string): string {
 
 function inline(raw: string): string {
   let t = escapeHtml(raw)
-  // 知识库引用 [n]：正文里的上标，必须在链接解析之前处理
-  t = t.replace(/\[(\d{1,2})\]/g, '<sup class="md-ref">$1</sup>')
   // 行内代码优先占位，避免其中的 ** 被当作强调
   const codes: string[] = []
   t = t.replace(/`([^`]+)`/g, (_m, code: string) => {

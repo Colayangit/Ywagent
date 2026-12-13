@@ -95,7 +95,7 @@ def main() -> int:
                 code=args.role_code,
                 name=ROLE_NAME,
                 description="本地开发/联调账号角色",
-                is_builtin=False,
+                is_builtin=args.role_code == ROLE_CODE,
                 status="ACTIVE",
                 revision=1,
                 created_at=now, created_by="seed-demo",
@@ -103,6 +103,16 @@ def main() -> int:
             )
             session.add(role)
             session.flush()
+
+            if args.role_code == ROLE_CODE and not args.no_all_permissions:
+                from backend.core.modules.authorization.models import ResourceGrant
+                from backend.core.modules.authorization.service import SERVICE_GRANT_TYPES
+
+                for dim, kind in SERVICE_GRANT_TYPES:
+                    session.add(ResourceGrant(subject_type="ROLE", subject_id=role.role_id,
+                                              grant_dim=dim, resource_type=kind,
+                                              resource_id=None, created_by="seed-demo",
+                                              updated_by="seed-demo"))
 
         link = session.execute(
             select(SysUserRole).where(

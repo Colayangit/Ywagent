@@ -471,6 +471,12 @@ def _client(monkeypatch, codes: frozenset) -> TestClient:
         lambda claims, use_cache=True: AuthContext(
             user_id=990201, username="TESTDG-op", permission_codes=codes),
     )
+    from backend.core.modules.authorization.service import AuthorizationService
+
+    monkeypatch.setattr(
+        AuthorizationService, "explicit_resource_scope",
+        staticmethod(lambda session, user_id, resource_type: None),
+    )
     app = FastAPI()
     app.include_router(api_v1_router)
 

@@ -92,8 +92,16 @@ def _make_token(kingbase_engine, perms: list[str], prefix: str = "TESTASST") -> 
 
 
 @pytest.fixture()
-def user(kingbase_engine, cleanup):
+def unscoped(kingbase_engine, cleanup):
     return _make_token(kingbase_engine, ["tool:graph:query"])
+
+
+@pytest.fixture()
+def user(unscoped):
+    uid, token = unscoped
+    auth = AuthorizationService()
+    auth.grant("ROLE", auth.user_role_ids(uid)[0], "ASSET", "ASSET", operator=common.CREATOR)
+    return uid, token
 
 
 @pytest.fixture()
@@ -232,20 +240,18 @@ def test_neighbors_merges_both_directions(user) -> None:
     assert reached == {1001, 2001, 2002}
 
 
-def test_no_explicit_scope_returns_unclipped(user) -> None:
-    _, token = user
+def test_no_explicit_scope_denies_start(unscoped) -> None:
+    _, token = unscoped
     engine = FakeEngine(_paths_result((1001, 1002)))
-    got = _adapter(engine).query_template("deps_reverse", {"asset_id": 1001}, token)
-    assert got["auth_scope"] is None
-    assert got["node_count"] == 2
-    assert got["truncated"] is False
-    assert [n["asset_id"] for p in got["paths"] for n in p["nodes"]] == [1001, 1002]
+    with pytest.raises(ApiError) as denied:
+        _adapter(engine).query_template("deps_reverse", {"asset_id": 1001}, token)
+    assert denied.value.code == "AUTH-1403"
 
 
-def test_explicit_scope_clips_nodes(user) -> None:
-    uid, token = user
+def test_explicit_scope_clips_nodes(unscoped) -> None:
+    uid, token = unscoped
     AuthorizationService().grant(
-        "USER", uid, "DATA", "ASSET", resource_id=1001, operator=common.CREATOR)
+        "ROLE", AuthorizationService().user_role_ids(uid)[0], "ASSET", "ASSET", resource_id=1001, operator=common.CREATOR)
     engine = FakeEngine(_paths_result((1001, 1002)))
     got = _adapter(engine).query_template("deps_reverse", {"asset_id": 1001}, token)
     assert got["auth_scope"] == [1001]
@@ -254,13 +260,13 @@ def test_explicit_scope_clips_nodes(user) -> None:
     assert "路径经过 1 个无权查看的节点" in (got["coverage_note"] or "")
     nodes = got["paths"][0]["nodes"]
     assert nodes[0]["asset_id"] == 1001
-    assert nodes[1] == {"hidden": True, "label": "Service"}
+    assert nodes[1] == {"hidden": True, "label": "未授权资产"}
 
 
-def test_explicit_scope_hides_start_asset(user) -> None:
-    uid, token = user
+def test_explicit_scope_hides_start_asset(unscoped) -> None:
+    uid, token = unscoped
     AuthorizationService().grant(
-        "USER", uid, "DATA", "ASSET", resource_id=1002, operator=common.CREATOR)
+        "ROLE", AuthorizationService().user_role_ids(uid)[0], "ASSET", "ASSET", resource_id=1002, operator=common.CREATOR)
     engine = FakeEngine(_paths_result((1001, 1002)))
     with pytest.raises(ApiError) as exc:
         _adapter(engine).query_template("deps_reverse", {"asset_id": 1001}, token)
@@ -269,10 +275,10 @@ def test_explicit_scope_hides_start_asset(user) -> None:
     assert engine.calls == []
 
 
-def test_wildcard_scope_does_not_clip(user) -> None:
-    uid, token = user
+def test_wildcard_scope_does_not_clip(unscoped) -> None:
+    uid, token = unscoped
     AuthorizationService().grant(
-        "USER", uid, "DATA", "ASSET", resource_id=None, operator=common.CREATOR)
+        "ROLE", AuthorizationService().user_role_ids(uid)[0], "ASSET", "ASSET", resource_id=None, operator=common.CREATOR)
     engine = FakeEngine(_paths_result((1001, 1002)))
     got = _adapter(engine).query_template("deps_reverse", {"asset_id": 1001}, token)
     assert got["auth_scope"] is None
@@ -321,8 +327,9 @@ def test_active_build_id_resolved_from_release_pointer(user, graph_releases) -> 
     assert got["build_id"] == marker
 
 
-def test_graph_query_tool_via_executor(user, bound, sessionmaker_) -> None:
-    _, token = user
+def test_graph_query_tool_via_executor(user, bound, sessionmaker_, monkeypatch) -> None:
+    uid, token = user
+    common.grant_test_assistant(monkeypatch, uid, ["graph.query"])
     original = contracts.contract_impl("topology")
     contracts.bind_contract_impl("topology", _adapter(FakeEngine(_paths_result((1001, 1002)))))
     try:

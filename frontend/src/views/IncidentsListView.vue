@@ -187,7 +187,7 @@ function openDetail(row: unknown): void {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 30px;
+  height: 32px;
   padding: 0 11px;
   border-radius: 9px;
   border: 1px solid var(--line);
@@ -244,7 +244,7 @@ function openDetail(row: unknown): void {
   color: var(--txt-3);
 }
 .filter-select {
-  height: 30px;
+  height: 32px;
   padding: 0 10px;
   border-radius: 9px;
   border: 1px solid var(--line);

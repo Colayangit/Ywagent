@@ -295,11 +295,17 @@ def _token() -> str:
     )
 
 
-def test_topology_rest_endpoints_and_beat_registration() -> None:
+def test_topology_rest_endpoints_and_beat_registration(monkeypatch) -> None:
     from fastapi import FastAPI
 
     from backend.core.api.v1.topology import router as topology_router
+    from backend.core.modules.authorization.service import AuthorizationService
     from backend.core.workers.schedules import BEAT_BY_CODE
+
+    monkeypatch.setattr(
+        AuthorizationService, "explicit_resource_scope",
+        staticmethod(lambda session, user_id, resource_type: None),
+    )
 
     assert BEAT_BY_CODE["graph.build_purge"].stage == "M3"
 

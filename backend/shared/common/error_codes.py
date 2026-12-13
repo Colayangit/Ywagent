@@ -14,6 +14,8 @@ ERROR_CODES: dict[str, dict[str, Any]] = {
     "AGENT-1401": {"name": "run_not_found", "http": 404, "message": "运行不存在"},
     "AGENT-1410": {"name": "candidate_expired", "http": 410, "message": "候选已过期，请重新查询"},
     "AGENT-1420": {"name": "run_interrupted", "http": 410, "message": "运行已中断（缓冲已过期）"},
+    "AGENT-1421": {"name": "assistant_unavailable", "http": 409,
+                   "message": "智能体未发布或已下架，对话暂不可用"},
     "ALERT-1001": {"name": "source_auth_failed", "http": 401, "message": "告警来源认证失败"},
     "ALERT-1002": {"name": "contract_invalid", "http": 422, "message": "告警来源契约校验失败"},
     "ALERT-1004": {"name": "clock_skew", "http": 400, "message": "告警时间戳偏差超限"},

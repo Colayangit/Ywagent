@@ -109,7 +109,7 @@ function onKeydown(e: KeyboardEvent): void {
 }
 .ui-drawer__close {
   width: 30px;
-  height: 30px;
+  height: 32px;
   display: grid;
   place-items: center;
   flex: none;

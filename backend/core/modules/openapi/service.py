@@ -123,22 +123,33 @@ class OpenApiCompatService:
         if ctx.assistant_ref and model and model.strip() != ctx.assistant_ref:
             raise ApiError("AUTH-1403", details={
                 "reason": "assistant_scope_denied", "assistant_ref": ctx.assistant_ref})
-        info = self._resolve_alias(alias)
+        info = self._resolve_alias(alias, ctx.user_id)
         estimated = _estimate_messages(messages) + int(max_tokens or 512)
         quota = self._acquire_quota(ctx, estimated)
         return {**info, "usage_ctx": _usage_ctx(ctx), "quota": quota}
 
     @transactional()
-    def _resolve_alias(self, alias: str) -> dict:
+    def _resolve_alias(self, alias: str, user_id: int = 0) -> dict:
         cfg = AssistantService().find_config_by_name(alias)
         if cfg is None:
             raise ApiError("MODEL-1003", details={
                 "model": alias, "reason": "assistant_alias_not_found"})
+        # M4-77：已下架的智能体不再对外提供调用（保留发布记录，可重新启用）。
+        if cfg.get("status") == "DISABLED":
+            raise ApiError("MODEL-1003", details={
+                "model": alias, "reason": "assistant_disabled"})
         release_id = ReleaseService().active_release_id(
             OBJECT_TYPE_ASSISTANT, str(cfg["config_id"]))
         if release_id is None:
             raise ApiError("MODEL-1003", details={
                 "model": alias, "reason": "assistant_not_published"})
+        if user_id:
+            from backend.core.modules.authorization.service import AuthorizationService
+
+            if not AuthorizationService.granted_resource_ids(
+                current_session(), user_id, "ASSISTANT", [cfg["config_id"]]
+            ):
+                raise ApiError("AUTH-1403", details={"reason": "assistant_not_granted"})
         routes = dict(cfg.get("capability_routes") or {})
         route_key = routes.get("QA") or routes.get("CHAT")
         return {

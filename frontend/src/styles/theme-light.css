@@ -1,0 +1,450 @@
+body.ui-light {
+  /* ---- 色板（Slate 浅色 admin 标准） ---- */
+  color-scheme: light;
+  --obsidian: #f8fafc;
+  --pearl: #ffffff;
+  --pearl-deep: #f1f5f9;
+  --silver: #475569;
+  --mist: #264fc0;
+  --iris: #345dc8;
+  --jade: #059669;
+
+  /* ---- 背景与面层：画布 #f1f5f9（略深），面板纯白，亮度差 = 层次 ---- */
+  --bg: #f8fafc;
+  --stage: #f6f6f3;
+  --canvas: #ffffff;
+  --sidebar: #eef0eb;
+  --panel: #ffffff;
+  --panel-2: #f3f4f1;
+  --raised: #e9eef5;
+  --active: rgba(38, 79, 192, 0.08);
+  --line: #dedfd9;
+  --line-hi: #c8cdc7;
+  --glass-line: #c8cdc7;
+  --glass-line-soft: #dedfd9;
+
+  /* ---- 文字：全部深墨，保证可读（对比度 4.5:1+） ---- */
+  --txt: #26312f;
+  --txt-strong: #192322;
+  --txt-2: #475569;
+  --txt-3: #596864;
+
+  /* ---- 强调：深蓝（浅底标准 CTA 色） ---- */
+  --acc: #264fc0;
+  --acc-2: #345dc8;
+  --acc-grad: linear-gradient(135deg, #264fc0 0%, #0c4a6e 100%);
+  --acc-12: rgba(38, 79, 192, 0.10);
+  --acc-rgb: 38, 79, 192;
+
+  /* ---- 状态色（深饱和，浅底清晰） ---- */
+  --sev: #dc2626;
+  --sev-bg: rgba(220, 38, 38, 0.07);
+  --warn: #b45309;
+  --warn-bg: rgba(180, 83, 9, 0.08);
+  --ok: #059669;
+  --ok-bg: rgba(5, 150, 105, 0.08);
+  --na: #596864;
+  --na-bg: rgba(100, 116, 139, 0.09);
+
+  --focus: rgba(38, 79, 192, 0.5);
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* ---- 家族变量翻转（构建期映射的硬编码在此生效） ---- */
+  --hl-rgb: 15, 23, 42;          /* 高光族：浅底=墨雾（原来的白雾反相） */
+  --line-rgb: 71, 85, 105;
+  --shade-rgb: 15, 23, 42;
+  --ink-surface: #ffffff;
+  --ink-rgb: 255, 255, 255;    /* 低亮度 rgba 底在浅色下=白面 */        /* 深色 hex 底 → 白面 */
+
+  /* ---- 阴影：浅底标准卡片投影 ---- */
+  --e1: 0 1px 2px rgba(15, 23, 42, 0.05), 0 2px 8px rgba(15, 23, 42, 0.05);
+  --e2: 0 2px 6px rgba(15, 23, 42, 0.07), 0 10px 24px rgba(15, 23, 42, 0.08);
+  --e3: 0 6px 16px rgba(15, 23, 42, 0.08), 0 22px 52px rgba(15, 23, 42, 0.13);
+  --edge: none;
+  --edge-strong: none;
+
+  /* ---- 玻璃 → 实面（浅色不用 blur，性能与清晰双赢） ---- */
+  --blur: 0px;
+  --glass-bg: #ffffff;
+  --glass-border: #d9e1ea;
+  --glass-highlight: none;
+  --glass-shadow: var(--e1);
+  --rail-bg: #ffffff;
+  --float-bg: #ffffff;
+}
+
+/* ============ 基础 ============ */
+body.ui-light {
+  background: var(--stage);
+  color: var(--txt);
+}
+body.ui-light ::selection {
+  background: rgba(38, 79, 192, 0.16);
+  color: var(--txt-strong);
+}
+body.ui-light ::-webkit-scrollbar { width: 10px; height: 10px; }
+body.ui-light ::-webkit-scrollbar-track { background: transparent; }
+body.ui-light ::-webkit-scrollbar-thumb {
+  background: #c8cdc7;
+  border: 3px solid transparent;
+  background-clip: content-box;
+  border-radius: 8px;
+}
+body.ui-light ::-webkit-scrollbar-thumb:hover { background-color: #94a3b8; }
+
+/* ============ 原生控件 ============ */
+body.ui-light input[type="text"],
+body.ui-light input[type="password"],
+body.ui-light input[type="number"],
+body.ui-light input[type="search"],
+body.ui-light input[type="date"],
+body.ui-light input[type="datetime-local"],
+body.ui-light input[type="email"],
+body.ui-light textarea,
+body.ui-light select {
+  background: #ffffff;
+  color: var(--txt);
+  border: 1px solid var(--line-hi);
+}
+body.ui-light input::placeholder,
+body.ui-light textarea::placeholder { color: #94a3b8; opacity: 1; }
+body.ui-light input:focus,
+body.ui-light textarea:focus,
+body.ui-light select:focus {
+  border-color: var(--acc);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--acc-12);
+}
+body.ui-light input[type="checkbox"],
+body.ui-light input[type="radio"] { accent-color: var(--acc); cursor: pointer; }
+
+/* ============ m-* 材质类 ============ */
+body.ui-light .m-rail {
+  background: #ffffff;
+  border-right: 1px solid var(--line);
+  box-shadow: 1px 0 10px rgba(15, 23, 42, 0.04);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+body.ui-light .m-surface {
+  background: #ffffff;
+  border: 1px solid var(--line);
+  box-shadow: var(--e1);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+body.ui-light .m-float {
+  background: #ffffff;
+  border: 1px solid var(--line-hi);
+  box-shadow: var(--e2);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+body.ui-light .m-pill {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+body.ui-light .m-groove {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+/* ============ 布局骨架（实际类名：AppShell 的 rail/topbar/workspace） ============ */
+body.ui-light .app-frame { background: var(--stage); }
+body.ui-light .rail { background: var(--sidebar); }
+body.ui-light .rail-brand { border-bottom-color: var(--line); }
+body.ui-light .topbar {
+  background: rgba(255, 255, 255, 0.94);
+  border-bottom: 1px solid var(--line);
+  backdrop-filter: blur(6px);
+}
+body.ui-light .crumbs strong { color: var(--txt-strong); }
+body.ui-light .workspace { background: var(--stage); }
+
+/* 侧栏导航项 */
+body.ui-light .nav-item { color: var(--txt-2); }
+body.ui-light .nav-item:hover { background: var(--raised); color: var(--txt); }
+body.ui-light .nav-item.is-active { background: var(--acc-12); color: var(--acc); }
+body.ui-light .new-chat { color: #ffffff; }
+body.ui-light .zone-toggle {
+  background: var(--panel-2);
+  border-color: var(--line-hi);
+  color: var(--txt-2);
+}
+body.ui-light .zone-toggle:hover { background: var(--raised); color: var(--txt); }
+body.ui-light .rail-user { background: var(--panel-2); }
+body.ui-light .rail-user .nm { color: var(--txt); }
+body.ui-light .nav-group-title { color: var(--txt-3); }
+body.ui-light .brand-text .brand-name { color: var(--txt-strong); }
+body.ui-light .conv-title { color: var(--txt); }
+body.ui-light .conv-note { color: var(--txt-3); }
+
+/* ============ 表格（BaseTable 实际类名 ui-table*） ============ */
+body.ui-light .ui-table { color: var(--txt); }
+body.ui-light .ui-table th {
+  color: var(--txt-3);
+  border-bottom: 1px solid var(--line-hi);
+  background: #f7f9fc;
+  font-weight: 600;
+}
+body.ui-light .ui-table td { border-bottom: 1px solid var(--line); color: var(--txt); }
+body.ui-light .ui-table__row:hover { background: #f1f5fa; }
+body.ui-light .ui-table__empty { color: var(--txt-3); }
+
+/* ============ 按钮（BaseButton 实际类名 ui-btn） ============ */
+body.ui-light .ui-btn {
+  background: #ffffff;
+  border-color: var(--line-hi);
+  color: var(--txt-2);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+body.ui-light .ui-btn:hover {
+  background: var(--raised);
+  color: var(--txt);
+  border-color: var(--txt-3);
+}
+body.ui-light .ui-btn--primary,
+body.ui-light .ui-btn--primary:hover:not(:disabled) {
+  background: var(--acc-grad);
+  border-color: transparent;
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(38, 79, 192, 0.25);
+}
+body.ui-light .ui-btn--danger,
+body.ui-light .ui-btn--danger:hover:not(:disabled) {
+  background: rgba(220, 38, 38, 0.06);
+  border-color: rgba(220, 38, 38, 0.3);
+  color: var(--sev);
+}
+
+/* ============ 弹窗 / 抽屉 ============ */
+body.ui-light .ui-modal,
+body.ui-light .ui-drawer {
+  background: #ffffff;
+  border: 1px solid var(--line-hi);
+  box-shadow: var(--e3);
+  backdrop-filter: none;
+}
+body.ui-light .ui-modal__head,
+body.ui-light .ui-drawer__head {
+  background: #ffffff;
+  border-bottom: 1px solid var(--line);
+}
+body.ui-light .ui-modal__title,
+body.ui-light .ui-drawer__title { color: var(--txt-strong); }
+body.ui-light .ui-modal__body,
+body.ui-light .ui-drawer__body { background: #ffffff; color: var(--txt); }
+body.ui-light .ui-modal__close,
+body.ui-light .ui-drawer__close { color: var(--txt-3); }
+body.ui-light .ui-modal__close:hover,
+body.ui-light .ui-drawer__close:hover { background: var(--raised); color: var(--txt); }
+
+/* ============ MoreActions 下拉 ============ */
+body.ui-light .more-btn { border-color: var(--line); color: var(--txt-3); background: #ffffff; }
+body.ui-light .more-btn:hover,
+body.ui-light .more-btn.is-open { background: var(--raised); color: var(--txt); }
+body.ui-light .more-pop {
+  background: #ffffff;
+  border-color: var(--line-hi);
+  box-shadow: var(--e2);
+  backdrop-filter: none;
+}
+body.ui-light .more-item { color: var(--txt-2); }
+body.ui-light .more-item:hover { background: var(--panel-2); color: var(--txt); }
+body.ui-light .more-item.is-danger { color: var(--sev); }
+body.ui-light .more-item.is-danger:hover { background: var(--sev-bg); }
+body.ui-light .more-divider { background: var(--line); }
+
+/* ============ 状态标签 / 徽标 ============ */
+body.ui-light .status-tag { color: var(--txt); }
+
+/* ============ 全局提示（GlobalToast 实际类名） ============ */
+body.ui-light .g-toast,
+body.ui-light .global-toast,
+body.ui-light .toast-item {
+  background: #ffffff;
+  border: 1px solid var(--line-hi);
+  box-shadow: var(--e2);
+  color: var(--txt);
+  backdrop-filter: none;
+}
+
+/* ============ 代码块 / 等宽区域 ============ */
+body.ui-light pre,
+body.ui-light code {
+  background: #f3f4f1;
+  color: var(--txt);
+  border: 1px solid var(--line);
+}
+
+/* ============ 分页器（ListPageTemplate） ============ */
+body.ui-light .pager .ui-btn { background: #ffffff; }
+body.ui-light .page-desc { color: var(--txt-3); }
+
+/* ============ 对话页（聊天区实际类名） ============ */
+body.ui-light .chat-page,
+body.ui-light .chat-shell,
+body.ui-light .chat-body { background: #fafaf8; color: var(--txt); }
+body.ui-light .msg-user .mu-bubble {
+  background: #edf2fc;
+  color: #233654;
+  border-color: #c6d4eb;
+}
+body.ui-light .msg-assistant .bubble,
+body.ui-light .ai-text {
+  background: #ffffff;
+  color: var(--txt);
+  border: 1px solid var(--line);
+}
+body.ui-light .composer,
+body.ui-light .chat-composer {
+  background: #ffffff;
+  border: 1px solid var(--line-hi);
+  box-shadow: var(--e1);
+  backdrop-filter: none;
+}
+body.ui-light .composer textarea { background: transparent; }
+body.ui-light .composer textarea::placeholder { color: var(--txt-2); opacity: 1; }
+
+/* ============ 知识库 / 加工策略卡片（实际类名 strategy-card / kb-card） ============ */
+body.ui-light .strategy-card,
+body.ui-light .doc-card {
+  background: #ffffff;
+  border: 1px solid var(--line);
+  box-shadow: var(--e1);
+  color: var(--txt);
+}
+body.ui-light .strategy-card:hover { border-color: var(--line-hi); box-shadow: var(--e2); }
+
+/* ============ 图谱画布 ============ */
+body.ui-light .graph-echart { background: transparent; }
+
+/* ============ 表单标签 / 辅助文字（修正"字看不清"） ============ */
+body.ui-light label,
+body.ui-light .field-inline .label,
+body.ui-light .form-label { color: var(--txt-2); }
+body.ui-light .hint,
+body.ui-light .help,
+body.ui-light .muted { color: var(--txt-3); }
+
+/* 强制兜底：任何继承到白色文字的地方（深色主题残留的 color: #fff）
+   在浅色画布上翻转——仅作用于正文语境，不碰主按钮/徽标里的白字 */
+body.ui-light .workspace,
+body.ui-light .v2-content,
+body.ui-light main {
+  color: var(--txt);
+}
+
+/* 浅色工作台：纸色画布、石灰导航、白色编辑面。 */
+body.ui-light .login-canvas {
+  background: linear-gradient(125deg, #f5f6ee, #eaf0e9);
+}
+body.ui-light .canvas-glow { display: none; }
+body.ui-light .canvas-grid {
+  background-image: linear-gradient(#72847520 1px, transparent 1px), linear-gradient(90deg,#72847520 1px,transparent 1px);
+}
+body.ui-light .login-side { background: #fafaf8; }
+body.ui-light .login-plate, body.ui-light .login-card {
+  background: #fff; border: 1px solid var(--line); box-shadow: var(--e1);
+}
+body.ui-light .is-dial { background: #f8faf5; box-shadow: inset 0 0 0 5px #fff; }
+body.ui-light .dial-tick { stroke: #bdc8ba; }
+body.ui-light .dial-tick.is-major { stroke: #788979; }
+body.ui-light .dial-tick.is-on { stroke: #317a61; }
+body.ui-light .input-shell { background: #f8f9f6; border: 1px solid var(--line-hi); box-shadow: none; }
+body.ui-light .input-shell:focus-within { border-color: var(--acc); box-shadow: 0 0 0 3px var(--acc-12); }
+body.ui-light .input-shell input { background: transparent; border: 0; box-shadow: none; }
+body.ui-light .login-submit, body.ui-light .ui-btn.ui-btn--primary,
+body.ui-light .comp-send:not(:disabled):not(.is-stop) {
+  background: var(--acc); color: white; border-color: var(--acc); box-shadow: none;
+}
+body.ui-light .login-submit:hover, body.ui-light .ui-btn.ui-btn--primary:hover:not(:disabled) { background: #203fa3; color: white; }
+body.ui-light .ui-btn.ui-btn--danger { background: #fff; color: #ad3037; border-color: #e6c2c4; }
+body.ui-light .nav-item.is-active, body.ui-light .conv-item.is-active { background:#fff; color:var(--acc); box-shadow:inset 3px 0 var(--acc); }
+body.ui-light .rail-user, body.ui-light .composer { background: transparent; border:0; box-shadow:none; }
+body.ui-light .comp-island { background:#fff; border:1px solid var(--line-hi); box-shadow:0 3px 14px #28362c10; }
+body.ui-light .comp-island:focus-within { border-color:#8d9fcd; }
+body.ui-light .island-sheen { display:none; }
+body.ui-light .composer textarea { border:0; box-shadow:none; }
+body.ui-light .ai-text { background:transparent; border:0; }
+body.ui-light .ui-table th { background:#f4f5f1; color:var(--txt-2); }
+body.ui-light .ui-modal__footer, body.ui-light .ui-drawer__footer { background:#f9faf7; border-top:1px solid var(--line); }
+body.ui-light :focus-visible { outline:2px solid var(--acc); outline-offset:2px; }
+body.ui-light .datasource-wizard .steps button.active span { color: var(--panel); }
+body.ui-light .datasource-wizard .steps button.active b,
+body.ui-light .datasource-wizard .mode button.active {
+  color: var(--acc);
+  font-weight: 600;
+}
+body.ui-light .datasource-wizard .mode button.active {
+  background: var(--panel);
+  box-shadow: var(--e1);
+}
+body.ui-light .datasource-wizard :is(.mode, .note) {
+  background: var(--bg);
+  border-color: var(--glass-border);
+}
+body.ui-light .datasource-wizard .note svg { color: var(--acc); flex: none; }
+body.ui-light .datasource-wizard :is(.connector:not(.selected), .review, .field select, .field textarea) {
+  background: var(--panel);
+}
+body.ui-light .datasource-wizard .connector:hover:not(:disabled) {
+  background: var(--active);
+  border-color: var(--acc);
+}
+body.ui-light .datasource-wizard .field :is(select, textarea):not(:focus) { border-color: var(--line-hi); }
+body.ui-light .datasource-wizard .ui-field__input:not(:focus) { box-shadow: none; }
+body.ui-light .datasource-wizard .ui-field__input:focus { box-shadow: 0 0 0 3px var(--acc-12); }
+body.ui-light .datasource-wizard .ui-field__label { color: var(--txt-2); font-size: 12px; }
+body.ui-light .datasource-wizard .ui-switch .ui-switch__track { background: #94a3b8; }
+body.ui-light .datasource-wizard .ui-switch.is-on .ui-switch__track { background: var(--acc); }
+body.ui-light .datasource-wizard .ui-switch .ui-switch__thumb { background: var(--panel); }
+
+body.ui-light .stage, body.ui-light .content { background:var(--stage); }
+body.ui-light .app-frame::before, body.ui-light .app-frame::after, body.ui-light .frame-sheen { display:none; }
+body.ui-light .suggest-item.lift { background:#fff; border:1px solid var(--line); box-shadow:0 1px 2px #202c2410; }
+body.ui-light .suggest-item.lift:hover { background:#fafbf8; border-color:#a6b4a9; }
+body.ui-light .suggest-item .si-ico { background:#eef1eb; color:#526356; box-shadow:none; }
+/* 智能体目录、编辑工作台及挂载到 body 的发布检查抽屉共用这一组语义色。 */
+body.ui-light,
+body.ui-light .agent-workspace {
+  --aw-bg: var(--stage);
+  --aw-nav: var(--sidebar);
+  --aw-surface: var(--panel);
+  --aw-panel: var(--panel);
+  --aw-input: #fafbf9;
+  --aw-border: #bac3bd;
+  --aw-border-subtle: var(--line);
+  --aw-text: #202b28;
+  --aw-muted: #495952;
+  --aw-selected: #e7edf9;
+  --aw-primary: var(--acc);
+  --aw-primary-hover: #203fa3;
+  --aw-focus: #2952ac;
+  --aw-success: #206248;
+  --aw-warning: #835414;
+  --aw-danger: #a32f38;
+}
+body.ui-light .agent-workspace {
+  background: var(--aw-bg);
+  line-height: 1.5;
+}
+body.ui-light .agent-workspace .aw-card__main { background: var(--aw-panel); }
+body.ui-light .agent-workspace .aw-card__meta,
+body.ui-light .agent-workspace .aw-card__main small,
+body.ui-light .agent-workspace .aw-note,
+body.ui-light .agent-workspace .aw-field > span,
+body.ui-light .agent-workspace .aw-dirbar__hint,
+body.ui-light .agent-workspace .aw-status {
+  color: var(--aw-muted);
+  font-size: 13px;
+}
+body.ui-light .agent-workspace .aw-status:is(.is-ok,.is-warn,.is-danger,.is-busy) { color: inherit; }
+body.ui-light .agent-workspace .aw-status.is-ok { color: var(--aw-success); }
+body.ui-light .agent-workspace .aw-status.is-warn { color: var(--aw-warning); }
+body.ui-light .agent-workspace .aw-status.is-danger { color: var(--aw-danger); }
+body.ui-light .agent-workspace .aw-status.is-busy { color: var(--aw-focus); }
+body.ui-light .agent-workspace :is(input,textarea)::placeholder { color: #5b6964; opacity: 1; }
+body.ui-light .agent-workspace .aw-tabs button.is-active { color: var(--aw-primary); font-weight: 650; }

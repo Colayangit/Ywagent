@@ -17,6 +17,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 
+from backend.core.modules.authorization.service import AuthorizationService
 from backend.core.modules.risk.service import (
     ST_ACTIVE,
     ST_EXPIRED,
@@ -159,17 +160,20 @@ def list_forecasts(
     indicator_id: int | None = Query(default=None, ge=1),
     asset_id: int | None = Query(default=None, ge=1),
     limit: int = Query(default=200, ge=1, le=1000),
-    _user: AuthContext = Depends(require_permission("risk:read")),  # noqa: B008
+    user: AuthContext = Depends(require_permission("risk:read")),  # noqa: B008
 ) -> dict:
-    """预测结果列表（按创建时间倒序）。"""
+    """预测结果列表（按创建时间倒序；按 ASSET 数据范围裁剪）。"""
 
     @transactional()
     def _run() -> list[dict]:
         from backend.shared.persistence.base import current_session
 
+        session = current_session()
         return _svc.list_forecasts(
-            current_session(), status=status, indicator_id=indicator_id,
-            asset_id=asset_id, limit=limit)
+            session, status=status, indicator_id=indicator_id,
+            asset_id=asset_id, limit=limit,
+            asset_scope=AuthorizationService.explicit_resource_scope(
+                session, user.user_id, "ASSET"))
 
 
     return {"data": _run()}

@@ -1,8 +1,9 @@
 """assistant 域 ORM 模型（映射 m2_0004_assistant；06 §2.1）。
 
-assistant_config（A 档）：智能体编制草稿。status 只记 DRAFT/PUBLISHED 编辑
-生命周期；"线上用哪个版本"由 release_active_pointer(object_type=ASSISTANT)
-投影（P1-11），发布快照在 release_record.snapshot_json（不可变）。
+assistant_config（A 档）：智能体编制草稿。status 记 DRAFT/PUBLISHED/DISABLED
+编辑生命周期（DISABLED = 已下架，保留发布指针便于原版本恢复）；
+"线上用哪个版本"由 release_active_pointer(object_type=ASSISTANT) 投影（P1-11），
+发布快照在 release_record.snapshot_json（不可变）。
 """
 
 from __future__ import annotations
@@ -37,9 +38,11 @@ class AssistantConfig(AssistantBase):
     tool_set_id: Mapped[int | None] = mapped_column(BigInteger)      # M3-05
     tool_enabled_json: Mapped[dict[str, Any]] = mapped_column(JSON)
     prompt_template_ref: Mapped[str | None] = mapped_column(String(128))
+    prompt_overrides_json: Mapped[dict] = mapped_column(JSON, default=dict)
     # M4-13 对话策略：字段目录/校验/默认值见 shared/conversation_policy.py
     conversation_policy_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    status: Mapped[str] = mapped_column(String(16), default="DRAFT")  # DRAFT/PUBLISHED
+    # DRAFT（未发布/编辑中）/ PUBLISHED（已发布启用）/ DISABLED（已下架）
+    status: Mapped[str] = mapped_column(String(16), default="DRAFT")
     revision: Mapped[int] = mapped_column(BigInteger, default=1)
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
     created_by: Mapped[str] = mapped_column(default="system")

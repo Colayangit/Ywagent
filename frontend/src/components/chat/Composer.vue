@@ -188,7 +188,7 @@ watch(() => props.centered, () => void settlePosition(), { flush: 'post' })
 .comp-plus {
   flex: none;
   width: 30px;
-  height: 30px;
+  height: 32px;
   margin-bottom: 2px;
   display: grid;
   place-items: center;
@@ -203,7 +203,7 @@ watch(() => props.centered, () => void settlePosition(), { flush: 'post' })
 }
 textarea {
   flex: 1;
-  min-height: 30px;
+  min-height: 32px;
   padding: 5px 2px;
   background: none;
   border: none;

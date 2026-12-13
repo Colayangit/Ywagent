@@ -614,6 +614,97 @@
         }
       }
     },
+    "/api/v1/audit-logs/{log_id}": {
+      "delete": {
+        "tags": [
+          "audit"
+        ],
+        "summary": "Delete Audit Log",
+        "description": "删除单条操作日志。",
+        "operationId": "delete_audit_log_api_v1_audit_logs__log_id__delete",
+        "parameters": [
+          {
+            "name": "log_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Log Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Delete Audit Log Api V1 Audit Logs  Log Id  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/audit-logs/delete-batch": {
+      "post": {
+        "tags": [
+          "audit"
+        ],
+        "summary": "Delete Audit Logs Batch",
+        "description": "批量删除操作日志：按时间段（start+end，ISO，含边界）或按操作者（created_by）。\n二选一；同时提供时以时间段为准。",
+        "operationId": "delete_audit_logs_batch_api_v1_audit_logs_delete_batch_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object",
+                "title": "Body"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Delete Audit Logs Batch Api V1 Audit Logs Delete Batch Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/users": {
       "get": {
         "tags": [
@@ -1438,14 +1529,14 @@
         }
       }
     },
-    "/api/v1/service-authorizations/catalog": {
+    "/api/v1/service-authorizations/assets": {
       "get": {
         "tags": [
           "authorization"
         ],
-        "summary": "Service Authorization Catalog",
-        "description": "主体与资源目录（用户/角色、知识集、工具集、智能体、维度说明）。",
-        "operationId": "service_authorization_catalog_api_v1_service_authorizations_catalog_get",
+        "summary": "Asset Directory",
+        "description": "按需装载数据范围对象，包含当前发布图谱。",
+        "operationId": "asset_directory_api_v1_service_authorizations_assets_get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1454,7 +1545,53 @@
                 "schema": {
                   "additionalProperties": true,
                   "type": "object",
+                  "title": "Response Asset Directory Api V1 Service Authorizations Assets Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/service-authorizations/catalog": {
+      "get": {
+        "tags": [
+          "authorization"
+        ],
+        "summary": "Service Authorization Catalog",
+        "description": "主体与资源目录（角色、知识集、工具集、智能体、数据源、数据范围、维度说明）。",
+        "operationId": "service_authorization_catalog_api_v1_service_authorizations_catalog_get",
+        "parameters": [
+          {
+            "name": "include_assets",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": true,
+              "title": "Include Assets"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
                   "title": "Response Service Authorization Catalog Api V1 Service Authorizations Catalog Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -1520,7 +1657,7 @@
           "authorization"
         ],
         "summary": "Get Service Authorization",
-        "description": "某主体当前服务授权（知识集/工具集/智能体）。",
+        "description": "某主体当前服务授权（知识集/工具集/智能体/数据源/数据范围）。",
         "operationId": "get_service_authorization_api_v1_service_authorizations__subject_type___subject_id__get",
         "parameters": [
           {
@@ -1572,7 +1709,7 @@
           "authorization"
         ],
         "summary": "Put Service Authorization",
-        "description": "全量替换主体服务授权：校验资源存在 → 差异替换 → 审计。",
+        "description": "保存角色授权：传入的维度全量替换，未传维度保持不变；功能权限可选同事务提交。",
         "operationId": "put_service_authorization_api_v1_service_authorizations__subject_type___subject_id__put",
         "parameters": [
           {
@@ -6587,7 +6724,7 @@
           "topology"
         ],
         "summary": "List Relation Sources",
-        "description": "关系接入列表（库表/接口 → 图谱关系的可复用配置）。",
+        "description": "关系接入列表（按 DATASOURCE 数据范围裁剪）。",
         "operationId": "list_relation_sources_api_v1_topology_relation_sources_get",
         "responses": {
           "200": {
@@ -7164,7 +7301,7 @@
           "topology"
         ],
         "summary": "Read Graph",
-        "description": "拓扑浏览 Tab：指定/活动批次的节点与边（只读、上限 500）。",
+        "description": "拓扑浏览 Tab：指定/活动批次的节点与边（只读、上限 500；按数据范围裁剪）。",
         "operationId": "read_graph_api_v1_topology_graph_get",
         "parameters": [
           {
@@ -10067,7 +10204,7 @@
           "assistant"
         ],
         "summary": "Delete Config",
-        "description": "删除智能体草稿；已有发布记录时 409（发布快照不可变）。",
+        "description": "删除智能体：草稿可直接删；已上架须先下架，下架后可删（连同本对象发布快照）。",
         "operationId": "delete_config_api_v1_assistant_configs__config_id__delete",
         "parameters": [
           {
@@ -10089,6 +10226,96 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Delete Config Api V1 Assistant Configs  Config Id  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/assistant/configs/{config_id}/disable": {
+      "post": {
+        "tags": [
+          "assistant"
+        ],
+        "summary": "Disable Config",
+        "description": "下架已上架智能体（M4-77）：保留发布指针，可原版本重新上架；下架后可删除。",
+        "operationId": "disable_config_api_v1_assistant_configs__config_id__disable_post",
+        "parameters": [
+          {
+            "name": "config_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Config Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Disable Config Api V1 Assistant Configs  Config Id  Disable Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/assistant/configs/{config_id}/enable": {
+      "post": {
+        "tags": [
+          "assistant"
+        ],
+        "summary": "Enable Config",
+        "description": "重新上架已下架智能体（沿用原发布版本）。",
+        "operationId": "enable_config_api_v1_assistant_configs__config_id__enable_post",
+        "parameters": [
+          {
+            "name": "config_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Config Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Enable Config Api V1 Assistant Configs  Config Id  Enable Post"
                 }
               }
             }
@@ -11278,7 +11505,7 @@
           "risk"
         ],
         "summary": "List Forecasts",
-        "description": "预测结果列表（按创建时间倒序）。",
+        "description": "预测结果列表（按创建时间倒序；按 ASSET 数据范围裁剪）。",
         "operationId": "list_forecasts_api_v1_risk_forecasts_get",
         "parameters": [
           {
@@ -18804,30 +19031,124 @@
       "SubjectGrantsIn": {
         "properties": {
           "knowledge_set_ids": {
-            "items": {
-              "type": "integer"
-            },
-            "type": "array",
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "string",
+                "const": "*"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Knowledge Set Ids"
           },
           "tool_set_ids": {
-            "items": {
-              "type": "integer"
-            },
-            "type": "array",
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "string",
+                "const": "*"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Tool Set Ids"
           },
           "assistant_ids": {
-            "items": {
-              "type": "integer"
-            },
-            "type": "array",
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "string",
+                "const": "*"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Assistant Ids"
+          },
+          "datasource_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "string",
+                "const": "*"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Datasource Ids"
+          },
+          "asset_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "string",
+                "const": "*"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asset Ids"
+          },
+          "codes": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Codes"
+          },
+          "expected_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Revision"
           }
         },
         "type": "object",
         "title": "SubjectGrantsIn",
-        "description": "主体服务授权的全量替换请求（空数组即清空该维度）。"
+        "description": "主体服务授权的全量替换请求。\n\n数组省略（None）→ 该维度保持原授权（含历史通配行）；传 [] → 清空该维度；字符串 \"*\" 包含未来新增资源。\ncodes 省略 → 功能权限保持不变。全部省略时只做一次读取，不写库。"
       },
       "SyncIn": {
         "properties": {

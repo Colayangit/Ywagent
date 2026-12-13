@@ -4,6 +4,7 @@
 import StatusTag from '@/components/ui/StatusTag.vue'
 import { COMMON_STATUS_LABELS, labelOf } from '@/utils/labels'
 
+const emit = defineEmits<{ section: [key: string] }>()
 const props = defineProps<{
   status: string
   revision: number | null
@@ -39,19 +40,19 @@ function tone(status: string): 'ok' | 'warning' | 'neutral' | 'critical' {
           </dd>
         </div>
         <div>
-          <dt>当前修订</dt>
+          <dt><button type="button" @click="emit('section', 'releases')">当前修订 ›</button></dt>
           <dd class="num">{{ revision ?? '—' }}</dd>
         </div>
         <div>
-          <dt>知识集</dt>
+          <dt><button type="button" @click="emit('section', 'knowledge')">知识集 ›</button></dt>
           <dd class="num">{{ knowledgeCount }}</dd>
         </div>
         <div>
-          <dt>规则集</dt>
+          <dt><button type="button" @click="emit('section', 'rules')">规则集 ›</button></dt>
           <dd :title="ruleName">{{ ruleName || '—' }}</dd>
         </div>
         <div>
-          <dt>工具集</dt>
+          <dt><button type="button" @click="emit('section', 'tools')">工具集 ›</button></dt>
           <dd :title="toolName">{{ toolName || '—' }}</dd>
         </div>
       </dl>
@@ -61,12 +62,14 @@ function tone(status: string): 'ok' | 'warning' | 'neutral' | 'critical' {
       <h3>线上版本</h3>
       <p class="online">{{ online }}</p>
       <p v-if="dirty" class="unsaved">存在未保存修改</p>
-      <p class="note">保存只写草稿；发布后才会切换线上活动指针。</p>
+      <p class="note">保存草稿不会影响线上版本，发布后生效。</p>
     </section>
   </div>
 </template>
 
 <style scoped>
+dt button { border: 0; background: none; padding: 0; font: inherit; color: var(--aw-focus, var(--acc)); cursor: pointer; }
+dt button:hover { text-decoration: underline; }
 .overview {
   display: flex;
   flex-direction: column;

@@ -16,7 +16,9 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 
+from backend.core.modules.authorization.service import AuthorizationService
 from backend.core.modules.incident.service import IncidentService
+from backend.shared.common.errors import ApiError
 from backend.shared.persistence.base import transactional
 from backend.shared.security.deps import AuthContext, require_permission
 
@@ -62,8 +64,15 @@ def split_incident(
     def _run() -> dict:
         from backend.shared.persistence.base import current_session
 
+        session = current_session()
+        iid = _svc.resolve_incident_ref(session, incident_ref)
+        if not _svc.incident_in_scope(
+            session, iid,
+            AuthorizationService.explicit_resource_scope(session, user.user_id, "ASSET"),
+        ):
+            raise ApiError("AUTH-1403", details={"reason": "asset_scope", "incident_id": iid})
         return _svc.split_incident(
-            current_session(), incident_ref, body.incident_alert_ids,
+            session, incident_ref, body.incident_alert_ids,
             expected_revision=body.expected_revision, reason=body.reason,
             actor=user.username or "api",
         )
@@ -81,8 +90,15 @@ def merge_incident(
     def _run() -> dict:
         from backend.shared.persistence.base import current_session
 
+        session = current_session()
+        scope = AuthorizationService.explicit_resource_scope(session, user.user_id, "ASSET")
+        src = _svc.resolve_incident_ref(session, incident_ref)
+        dst = _svc.resolve_incident_ref(session, body.target_incident_id)
+        if not (_svc.incident_in_scope(session, src, scope)
+                and _svc.incident_in_scope(session, dst, scope)):
+            raise ApiError("AUTH-1403", details={"reason": "asset_scope"})
         return _svc.merge_incidents(
-            current_session(), incident_ref, body.target_incident_id,
+            session, incident_ref, body.target_incident_id,
             expected_revision=body.expected_revision, reason=body.reason, actor=user.username or "api",
         )
 
@@ -102,9 +118,12 @@ def list_incidents(
     def _run() -> dict:
         from backend.shared.persistence.base import current_session
 
+        session = current_session()
         return _svc.list_incidents(
-            current_session(), status=status, business=business,
+            session, status=status, business=business,
             page=page, page_size=page_size,
+            asset_scope=AuthorizationService.explicit_resource_scope(
+                session, user.user_id, "ASSET"),
         )
 
     data = _run()
@@ -124,8 +143,11 @@ def list_review_cases(
     def _run() -> dict:
         from backend.shared.persistence.base import current_session
 
+        session = current_session()
         return _svc.list_review_cases(
-            current_session(), keyword=keyword, page=page, page_size=page_size,
+            session, keyword=keyword, page=page, page_size=page_size,
+            asset_scope=AuthorizationService.explicit_resource_scope(
+                session, user.user_id, "ASSET"),
         )
 
     data = _run()
@@ -146,7 +168,11 @@ def get_incident(
 
         session = current_session()
         iid = _svc.resolve_incident_ref(session, incident_ref)
-        return _svc.get_incident(session, iid)
+        return _svc.get_incident(
+            session, iid,
+            asset_scope=AuthorizationService.explicit_resource_scope(
+                session, user.user_id, "ASSET"),
+        )
 
     return {"data": _run()}
 
@@ -165,6 +191,12 @@ def submit_review(
 
         session = current_session()
         iid = _svc.resolve_incident_ref(session, incident_ref)
+        if not _svc.incident_in_scope(
+            session, iid,
+            AuthorizationService.explicit_resource_scope(session, user.user_id, "ASSET"),
+        ):
+            raise ApiError("AUTH-1403", details={
+                "reason": "asset_scope", "incident_id": iid})
         record = _svc.submit_review(
             session, iid,
             reviewer=body.reviewer or (user.username or "operator"),

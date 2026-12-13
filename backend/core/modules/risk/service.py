@@ -343,7 +343,7 @@ class RiskService:
     def list_forecasts(
         self, session: Any, *, status: str | None = None,
         indicator_id: int | None = None, asset_id: int | None = None,
-        limit: int = 200,
+        limit: int = 200, asset_scope: list[int] | None = None,
     ) -> list[dict]:
         stmt = select(RiskForecast)
         if status:
@@ -352,6 +352,10 @@ class RiskService:
             stmt = stmt.where(RiskForecast.indicator_config_id == int(indicator_id))
         if asset_id:
             stmt = stmt.where(RiskForecast.asset_id == int(asset_id))
+        if asset_scope is not None:
+            if not asset_scope:
+                return []
+            stmt = stmt.where(RiskForecast.asset_id.in_([int(a) for a in asset_scope]))
         rows = session.execute(
             stmt.order_by(RiskForecast.forecast_id.desc()).limit(max(1, min(limit, 1000)))
         ).scalars().all()

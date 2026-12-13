@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from backend.core.modules.audit.service import record
 from backend.core.modules.release.models import (
@@ -230,14 +230,23 @@ class ReleaseService:
         return int(pointer.release_id) if pointer is not None else None
 
     @transactional()
-    def latest_pointer(self, object_type: str) -> dict | None:
-        """取指定对象类型最近激活的指针（topology active_build_id 查询通道）。"""
+    def latest_pointer(
+        self, object_type: str, *, exclude_refs: list[str] | None = None,
+    ) -> dict | None:
+        """取指定对象类型最近激活的指针（topology active_build_id 查询通道）。
+
+        exclude_refs：跳过这些 object_ref（M4-77 智能体下架后仍保留指针，
+        运行时投影按启用状态跳过，回退到上一个仍启用的对象）。
+        """
         session = _current()
+        stmt = select(ReleaseActivePointer).where(
+            ReleaseActivePointer.object_type == object_type)
+        excluded = [str(ref) for ref in (exclude_refs or []) if str(ref).strip()]
+        if excluded:
+            stmt = stmt.where(ReleaseActivePointer.object_ref.notin_(excluded))
         pointer = session.execute(
-            select(ReleaseActivePointer)
-            .where(ReleaseActivePointer.object_type == object_type)
-            .order_by(ReleaseActivePointer.activated_at.desc(),
-                      ReleaseActivePointer.pointer_id.desc())
+            stmt.order_by(ReleaseActivePointer.activated_at.desc(),
+                          ReleaseActivePointer.pointer_id.desc())
             .limit(1)
         ).scalar_one_or_none()
         if pointer is None:
@@ -282,6 +291,29 @@ class ReleaseService:
             "published_by": rel.published_by,
             "created_at": rel.created_at.isoformat() if rel.created_at else None,
         } for rel in rows]
+
+    # ------------------------------------------------------------ 对象删除清理
+    @transactional()
+    def purge_object(self, object_type: str, object_ref: str) -> dict:
+        """删除业务对象时清理它自己的发布状态（指针 / 激活历史 / 快照）。
+
+        只供对象删除流程调用。保留 audit_log 中的删除留痕；返回各表删除行数。
+        """
+        if object_type not in OBJECT_TYPES:
+            raise ApiError("REL-1001", details={
+                "reason": f"unknown_object_type:{object_type}"})
+        session = _current()
+        out: dict[str, int] = {}
+        for model, key in ((ReleaseActivationHistory, "history"),
+                           (ReleaseActivePointer, "pointer"),
+                           (ReleaseRecord, "release")):
+            out[key] = session.execute(
+                delete(model).where(
+                    model.object_type == object_type,
+                    model.object_ref == object_ref,
+                )
+            ).rowcount
+        return out
 
     # ------------------------------------------------------------ 内部
     @staticmethod

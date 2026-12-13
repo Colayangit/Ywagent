@@ -271,7 +271,8 @@ def _publish_config(env, ks_ids: list[int], routes: dict | None = None,
         cfg = svc.save_draft(
             name=f"TESTASST-cfg-{uuid.uuid4().hex[:8]}",
             capability_routes=routes or {}, knowledge_set_ids=ks_ids,
-            tool_enabled={}, prompt_template_ref=prompt_ref, operator=common.CREATOR)
+            tool_enabled={"knowledge.search": True}, prompt_template_ref=prompt_ref,
+            tool_set_id=svc.list_tool_sets()[0]["tool_set_id"], operator=common.CREATOR)
         return svc.publish(int(cfg["config_id"]), operator=common.CREATOR)
 
     _ = current_session
@@ -459,9 +460,9 @@ def test_data_scope_grant_filter(harness, collection, _cleanup) -> None:
     assert out4["total"] >= 1
 
 
-# ---- 删除护栏：只允许删未发布草稿（M4-76） --------------------------------------
-def test_delete_config_only_drafts(client, sessionmaker_) -> None:
-    """未发布草稿可删（写审计行）；已发布对象 409（release_record 不可变）。"""
+# ---- 删除护栏：草稿可直接删，已上架须先下架（M4-76 / M4-78） -------------------
+def test_delete_config_only_drafts(client, sessionmaker_, kingbase_engine) -> None:
+    """未发布草稿可直接删；已上架 409，下架后可删（连本对象发布记录一并清理）。"""
     headers = {"Authorization": "Bearer t"}
 
     resp = client.put("/api/v1/assistant/config", json={
@@ -512,3 +513,86 @@ def test_delete_config_only_drafts(client, sessionmaker_) -> None:
 
     rows = client.get("/api/v1/assistant/configs", headers=headers).json()["data"]
     assert any(int(r["config_id"]) == int(cid) for r in rows)
+
+    # 下架后可删：本对象的指针 / 激活历史 / 发布快照与授权一并清理，不留悬空行
+    uid, _jti = common.make_user(
+        kingbase_engine, f"TESTASST-del-u-{uuid.uuid4().hex[:6]}", [])
+    with sessionmaker_() as s, s.begin():
+        s.execute(text(
+            "INSERT INTO public.resource_grant (subject_type, subject_id, grant_dim, "
+            "resource_type, resource_id, status, created_by, updated_by) "
+            "VALUES ('USER', :uid, 'ASSISTANT', 'ASSISTANT', :rid, 'ACTIVE', 'test', 'test')"),
+            {"uid": uid, "rid": cid})
+    resp = client.post(f"/api/v1/assistant/configs/{cid}/disable", headers=headers)
+    assert resp.status_code == 200, resp.text
+    resp = client.delete(f"/api/v1/assistant/configs/{cid}", headers=headers)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["data"]["deleted"] is True
+
+    with sessionmaker_() as s:
+        left = int(s.execute(text(
+            "SELECT count(*) FROM public.release_record WHERE object_type = 'ASSISTANT' "
+            "AND object_ref = :ref"), {"ref": str(cid)}).scalar_one())
+        pointer = int(s.execute(text(
+            "SELECT count(*) FROM public.release_active_pointer WHERE object_type = 'ASSISTANT' "
+            "AND object_ref = :ref"), {"ref": str(cid)}).scalar_one())
+        grants = int(s.execute(text(
+            "SELECT count(*) FROM public.resource_grant WHERE resource_type = 'ASSISTANT' "
+            "AND resource_id = :rid AND status = 'ACTIVE'"), {"rid": cid}).scalar_one())
+    assert left == 0 and pointer == 0 and grants == 0
+    rows = client.get("/api/v1/assistant/configs", headers=headers).json()["data"]
+    assert not any(int(r["config_id"]) == int(cid) for r in rows)
+
+# ---- 启用 / 下架（M4-77）：下架后活动投影跳过，重新启用恢复原版本 ----------------
+def test_disable_and_enable_published_config(client, sessionmaker_) -> None:
+    headers = {"Authorization": "Bearer t"}
+    resp = client.put("/api/v1/assistant/config", json={
+        "name": f"TESTASST-off-{uuid.uuid4().hex[:6]}",
+        "capability_routes": {},
+        "knowledge_set_ids": [],
+        "tool_enabled": {"knowledge.search": True},
+    }, headers=headers)
+    assert resp.status_code == 200, resp.text
+    cid = int(resp.json()["data"]["config_id"])
+
+    # 未发布草稿不能下架
+    resp = client.post(f"/api/v1/assistant/configs/{cid}/disable", headers=headers)
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["details"]["reason"] == "not_published"
+
+    resp = client.post("/api/v1/assistant/publish", json={"config_id": cid},
+                       headers=headers)
+    assert resp.status_code == 200, resp.text
+
+    resp = client.post(f"/api/v1/assistant/configs/{cid}/disable", headers=headers)
+    assert resp.status_code == 200, resp.text
+    out = resp.json()["data"]
+    assert out["status"] == "DISABLED"
+    assert out["changed"] is True
+
+    # 下架后活动快照不再指向该对象（回到内置默认或上一个启用智能体）
+    active = client.get("/api/v1/assistant/active", headers=headers).json()["data"]
+    assert active is None or int(active["config_id"]) != cid
+
+    # 重复下架幂等
+    resp = client.post(f"/api/v1/assistant/configs/{cid}/disable", headers=headers)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["data"]["changed"] is False
+
+    # 重新启用：沿用原发布指针，无需重新发布
+    resp = client.post(f"/api/v1/assistant/configs/{cid}/enable", headers=headers)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["data"]["status"] == "PUBLISHED"
+    active = client.get("/api/v1/assistant/active", headers=headers).json()["data"]
+    assert active is not None and int(active["config_id"]) == cid
+
+    # 列表状态与审计
+    rows = client.get("/api/v1/assistant/configs", headers=headers).json()["data"]
+    assert any(int(r["config_id"]) == cid and r["status"] == "PUBLISHED" for r in rows)
+    with sessionmaker_() as s:
+        events = s.execute(text(
+            "SELECT event_code FROM public.audit_log WHERE object_id = :oid "
+            "AND event_code IN ('assistant_config_disabled', 'assistant_config_enabled')"),
+            {"oid": str(cid)}).scalars().all()
+    assert "assistant_config_disabled" in events
+    assert "assistant_config_enabled" in events

@@ -11,6 +11,7 @@ export interface Me {
   username: string
   displayName: string
   roles: string[]
+  permissionCodes: string[]
 }
 
 /** 07 §2.0 登录响应（client.ts 已做 snake→camel） */
@@ -77,6 +78,7 @@ export const useAuthStore = defineStore('auth', () => {
         username: 'admin',
         displayName: '管理员',
         roles: ['ADMIN'],
+        permissionCodes: ['knowledge:manage', 'knowledge:read'],
       }
       return me.value
     }
@@ -86,6 +88,7 @@ export const useAuthStore = defineStore('auth', () => {
       username: r.username,
       displayName: r.displayName ?? r.username,
       roles: r.roles ?? [],
+      permissionCodes: r.permissionCodes ?? [],
     }
     return me.value
   }

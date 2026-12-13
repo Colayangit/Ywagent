@@ -34,10 +34,10 @@ REQUIRED_ENV = (
     "OPS_MINIO_ENDPOINT",
     "OPS_MINIO_ACCESS_KEY",
     "OPS_MINIO_SECRET_KEY",
-    "OPS_NEO4J_URI",
-    "OPS_NEO4J_PASSWORD",
     "OPS_MILVUS_URI",
 )
+
+# 可选组件：未配置不阻断部署；配置了才做连通性校验（见 _check_neo4j）。
 
 INSECURE_DEFAULTS = ("NOT-FOR-PRODUCTION",)
 
@@ -172,6 +172,8 @@ def _check_neo4j(rep: Report) -> None:
     uri = os.environ.get("OPS_NEO4J_URI", "").strip()
     password = os.environ.get("OPS_NEO4J_PASSWORD", "").strip()
     if not uri or not password:
+        rep.add(WARN, "neo4j（可选）",
+                "未配置；服务可正常启动，可在页面「数据源管理 → 图数据库」新增连接")
         return
     try:
         from neo4j import GraphDatabase

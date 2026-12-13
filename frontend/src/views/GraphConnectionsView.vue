@@ -29,6 +29,10 @@ import type {
   GraphConnectionTestResult,
 } from '@/api/types'
 
+import { useActionConfirm } from '@/composables/useActionConfirm'
+
+const ask = useActionConfirm()
+
 const items = ref<GraphConnectionDto[]>([])
 const loading = ref(false)
 const error = ref('')
@@ -247,7 +251,7 @@ async function runTest(row: GraphConnectionDto): Promise<void> {
 }
 
 async function remove(row: GraphConnectionDto): Promise<void> {
-  if (!window.confirm(`删除连接「${row.name}」？运行期默认连接需先切换到其他连接。`)) return
+  if (!(await ask(`删除连接「${row.name}」？`, '运行期默认连接需先切换到其他连接。', '删除连接', true))) return
   try {
     await deleteGraphConnection(row.connectionId)
     toast.success(`连接已删除：${row.name}`)
@@ -262,9 +266,8 @@ async function remove(row: GraphConnectionDto): Promise<void> {
   <div class="page">
     <header class="page-head">
       <div>
-        <p class="page-kicker">数据源管理 · 图数据库</p>
         <h1 class="page-title">图数据库连接</h1>
-              </div>
+      </div>
       <BaseButton type="primary" @click="openCreate">新建连接</BaseButton>
     </header>
 

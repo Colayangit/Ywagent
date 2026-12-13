@@ -18,15 +18,15 @@ import DataSourceTabs from '@/components/datasource/DataSourceTabs.vue'
 import {
   deleteDatasource,
   fetchDatasources,
-  fetchSyncStates,
-  syncDatasource,
   testDatasource,
 } from '@/api/endpoints'
 import type {
   DatasourceDto,
-  SyncResultDto,
-  SyncStateDto,
 } from '@/api/types'
+
+import { useActionConfirm } from '@/composables/useActionConfirm'
+
+const ask = useActionConfirm()
 
 const items = ref<DatasourceDto[]>([])
 const total = ref(0)
@@ -89,55 +89,11 @@ async function runTest(row: DatasourceDto): Promise<void> {
   }
 }
 
-/* ---------- 增量同步 ---------- */
-const syncOpen = ref(false)
-const syncTarget = ref<DatasourceDto | null>(null)
 const streamKey = ref('')
-const syncStates = ref<SyncStateDto[]>([])
-const syncResult = ref<SyncResultDto | null>(null)
-const syncError = ref('')
-const syncing = ref(false)
-
-async function openSync(row: DatasourceDto): Promise<void> {
-  syncTarget.value = row
-  streamKey.value = ''
-  syncResult.value = null
-  syncError.value = ''
-  syncOpen.value = true
-  await reloadStates()
-}
-
-async function reloadStates(): Promise<void> {
-  if (!syncTarget.value) return
-  try {
-    syncStates.value = await fetchSyncStates(syncTarget.value.datasourceId)
-  } catch (e) {
-    syncError.value = message(e, '同步水位加载失败')
-  }
-}
-
-async function runSync(): Promise<void> {
-  if (!syncTarget.value) return
-  syncing.value = true
-  syncError.value = ''
-  syncResult.value = null
-  try {
-    syncResult.value = await syncDatasource(
-      syncTarget.value.datasourceId,
-      streamKey.value || undefined,
-    )
-    await reloadStates()
-    await load()
-  } catch (e) {
-    syncError.value = message(e, '同步失败')
-  } finally {
-    syncing.value = false
-  }
-}
 
 /* ---------- 删除 ---------- */
 async function remove(row: DatasourceDto): Promise<void> {
-  if (!window.confirm(`确认删除数据源「${row.name}」？`)) return
+  if (!(await ask(`删除数据源「${row.name}」？`, '', '删除数据源', true))) return
   actingId.value = row.datasourceId
   try {
     await deleteDatasource(row.datasourceId)
@@ -211,7 +167,6 @@ function fmt(value: string | null): string {
           <BaseButton @click="openEdit(row as DatasourceDto)">编辑</BaseButton>
           <MoreActions
             :actions="[
-              { label: '同步', onClick: () => openSync(row as DatasourceDto) },
               { label: '删除', danger: true, onClick: () => remove(row as DatasourceDto) },
             ]"
           />
@@ -227,30 +182,6 @@ function fmt(value: string | null): string {
       :editing="editing"
       @saved="onConfigSaved"
     />
-
-    <!-- 增量同步 -->
-    <BaseDrawer v-model:open="syncOpen" :title="`增量同步 · ${syncTarget?.name ?? ''}`" :width="560">
-      <div class="form">
-        <BaseInput v-model="streamKey" label="stream_key（可空，默认 default）" placeholder="如：orders" />
-        <div class="sync-actions">
-          <BaseButton type="primary" :loading="syncing" @click="runSync">执行一次同步</BaseButton>
-          <BaseButton :loading="syncing" @click="reloadStates">刷新水位</BaseButton>
-        </div>
-        <p v-if="syncError" class="err" role="alert">{{ syncError }}</p>
-        <div v-if="syncResult" class="result">
-          <p><span class="label">模式</span>{{ labelOf(SYNC_MODE_LABELS, syncResult.mode) }} · 本页 {{ syncResult.rowsSampled }} 行 · 耗时 {{ syncResult.durationMs }}ms</p>
-          <p><span class="label">是否推进</span>{{ syncResult.advanced ? '是' : '否' }} · 内容变化 {{ syncResult.changed ? '是' : '否' }}</p>
-          <p><span class="label">游标</span><code>{{ JSON.stringify(syncResult.nextCursor) }}</code></p>
-        </div>
-        <h4 class="sub">当前水位</h4>
-        <p v-if="syncStates.length === 0" class="hint">暂无水位记录（首次同步后生成）</p>
-        <div v-for="st in syncStates" :key="st.streamKey" class="state-row">
-          <div><b>{{ st.streamKey }}</b> · rev {{ st.revision }}</div>
-          <div class="mono">cursor: {{ JSON.stringify(st.cursorJson.cursor ?? {}) }}</div>
-          <div class="mono">last_success_at: {{ fmt(st.lastSuccessAt) }}</div>
-        </div>
-      </div>
-    </BaseDrawer>
   </ListPageTemplate>
 </template>
 
@@ -313,10 +244,6 @@ function fmt(value: string | null): string {
   font: 12px/1.55 var(--font-mono);
   color: var(--txt-2);
   white-space: pre-wrap;
-}
-.sync-actions {
-  display: flex;
-  gap: 8px;
 }
 .result {
   border: 1px solid var(--line);

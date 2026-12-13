@@ -13,14 +13,35 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
+from sqlalchemy import text
 
+from backend.core.modules.authorization.service import AuthorizationService
 from backend.core.modules.diagnosis.service import DiagnosisService
+from backend.core.modules.incident.service import IncidentService
+from backend.shared.common.errors import ApiError
 from backend.shared.persistence.base import transactional
 from backend.shared.security.deps import AuthContext, require_permission
 
 router = APIRouter(tags=["diagnosis"])
 
 _svc = DiagnosisService()
+_incidents = IncidentService()
+
+
+def _asset_scope(session: object, user: AuthContext) -> list[int] | None:
+    """当前用户显式 ASSET 授权集合；仅通配返回 None。"""
+    return AuthorizationService.explicit_resource_scope(session, user.user_id, "ASSET")
+
+
+def _run_incident_id(session: object, run_id: int) -> int:
+    """分析运行 → 所属事件（越权判权前先定位）。"""
+    iid = session.execute(  # type: ignore[attr-defined]
+        text("SELECT incident_id FROM public.analysis_run WHERE run_id = :rid"),
+        {"rid": int(run_id)},
+    ).scalar()
+    if iid is None:
+        raise ApiError("DG-1001", details={"run_id": run_id})
+    return int(iid)
 
 
 @router.get("/incidents/{incident_id}/analyses")
@@ -32,7 +53,9 @@ def list_analyses(incident_id: int,
     def _run() -> dict:
         from backend.shared.persistence.base import current_session
 
-        return {"items": _svc.list_incident_runs(current_session(), incident_id)}
+        session = current_session()
+        _incidents.assert_incident_in_scope(session, incident_id, _asset_scope(session, user))
+        return {"items": _svc.list_incident_runs(session, incident_id)}
 
     return {"data": _run()}
 
@@ -46,7 +69,10 @@ def get_analysis(run_id: int,
     def _run() -> dict:
         from backend.shared.persistence.base import current_session
 
-        return _svc.get_run(current_session(), run_id)
+        session = current_session()
+        _incidents.assert_incident_in_scope(
+            session, _run_incident_id(session, run_id), _asset_scope(session, user))
+        return _svc.get_run(session, run_id)
 
     return {"data": _run()}
 
@@ -60,7 +86,10 @@ def list_evidence(run_id: int,
     def _run() -> dict:
         from backend.shared.persistence.base import current_session
 
-        return {"items": _svc.list_evidence(current_session(), run_id)}
+        session = current_session()
+        _incidents.assert_incident_in_scope(
+            session, _run_incident_id(session, run_id), _asset_scope(session, user))
+        return {"items": _svc.list_evidence(session, run_id)}
 
     return {"data": _run()}
 
@@ -74,7 +103,10 @@ def get_fact_card(run_id: int,
     def _run() -> dict:
         from backend.shared.persistence.base import current_session
 
-        return _svc.build_fact_card(current_session(), run_id)
+        session = current_session()
+        _incidents.assert_incident_in_scope(
+            session, _run_incident_id(session, run_id), _asset_scope(session, user))
+        return _svc.build_fact_card(session, run_id)
 
     return _run()
 
@@ -93,9 +125,12 @@ def replay_analysis(run_id: int, payload: ReplayBody,
     def _run() -> dict:
         from backend.shared.persistence.base import current_session
 
+        session = current_session()
+        _incidents.assert_incident_in_scope(
+            session, _run_incident_id(session, run_id), _asset_scope(session, user))
         new_window = None
         if payload.start and payload.end:
             new_window = {"start": payload.start, "end": payload.end}
-        return _svc.replay_historical(current_session(), run_id, new_window)
+        return _svc.replay_historical(session, run_id, new_window)
 
     return {"data": _run()}

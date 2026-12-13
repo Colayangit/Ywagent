@@ -126,6 +126,12 @@ def create_api_key(
     body: ApiKeyIn,
     user: AuthContext = Depends(require_permission("openapi:manage")),  # noqa: B008
 ) -> dict:
+    if not set(body.scopes).issubset(user.permission_codes):
+        raise ApiError("AUTH-1403", details={"reason": "scope_exceeds_issuer"})
+    if body.owner_user_id is not None and int(body.owner_user_id) != int(user.user_id or 0):
+        # 代表他人身份签发凭据会借用对方的资源范围，须有角色授权权限。
+        if "authorization:manage" not in user.permission_codes:
+            raise ApiError("AUTH-1403", details={"reason": "owner_requires_authorization_manage"})
     return {"data": _keys.create_key(
         name=body.name, scopes=body.scopes, owner_user_id=body.owner_user_id,
         owner_app=body.owner_app, assistant_ref=body.assistant_ref,
@@ -179,6 +185,18 @@ def issue_embed_token(
         if cfg is None:
             raise ApiError("COMMON-0404", details={
                 "resource": "assistant_config", "name": body.assistant_ref})
+        if user.assistant_ref and user.assistant_ref != body.assistant_ref:
+            raise ApiError("AUTH-1403")
+        if not set(body.scopes or ["agent:chat"]).issubset(user.permission_codes):
+            raise ApiError("AUTH-1403", details={"reason": "scope_exceeds_issuer"})
+        if user.user_id:
+            from backend.core.modules.authorization.service import AuthorizationService
+            from backend.shared.persistence.base import current_session
+
+            if not AuthorizationService.granted_resource_ids(
+                current_session(), user.user_id, "ASSISTANT", [cfg["config_id"]]
+            ):
+                raise ApiError("AUTH-1403", details={"reason": "assistant_not_granted"})
         if _releases.active_release_id(
                 OBJECT_TYPE_ASSISTANT, str(cfg["config_id"])) is None:
             raise ApiError("COMMON-0422", details={

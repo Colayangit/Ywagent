@@ -139,6 +139,10 @@ class EgressGuard:
         allow_nets = self._private_allow.get(purpose, [])
         for info in infos:
             ip = ipaddress.ip_address(info[4][0])
+            # URL 连接不得继承数据库 TCP 连接专用的回环例外。
+            address = getattr(ip, "ipv4_mapped", None) or ip
+            if scheme != "tcp" and address.is_loopback and purpose == "DATASOURCE":
+                raise EgressDenied("loopback URL denied")
             if self._denied(ip, purpose):
                 raise EgressDenied(f"address denied: {ip}")
             # P1-1 修复：未被拒绝的 IP（含公网）一律放行入列；

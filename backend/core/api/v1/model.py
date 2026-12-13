@@ -488,6 +488,23 @@ def create_route(
     return {"data": _run()}
 
 
+
+@router.post("/model-routes/{route_id}/set-default")
+def set_default_model_route(
+    route_id: int,
+    user: AuthContext = Depends(require_permission("model:manage")),  # noqa: B008
+) -> dict:
+    """把平台默认候选路由（route_key 为空）设为该能力的默认。"""
+
+    @transactional()
+    def _run() -> dict:
+        from backend.shared.persistence.base import current_session
+
+        return _catalog.set_default_route(
+            current_session(), route_id, operator=user.username)
+
+    return {"data": _run()}
+
 @router.delete("/model-routes/{route_id}")
 def delete_route(
     route_id: int,

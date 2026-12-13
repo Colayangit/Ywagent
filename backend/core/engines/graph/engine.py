@@ -61,6 +61,9 @@ class GraphEngine:
         """批次清理（校验失败/中止/过期回收，build_id 不匹配即删）。"""
         return self._adapter_or_default().cleanup_build(build_id)
 
+    def asset_labels(self, build_id: int, ids: list[int] | None = None) -> dict[int, str]:
+        return self._adapter_or_default().asset_labels(build_id, ids)
+
     def read_build(self, build_id: int, limit: int = 500) -> dict:
         """读取批次节点/边（拓扑浏览 Tab；只读、上限 500、截断标注）。"""
         return self._adapter_or_default().read_build(build_id, limit=limit)

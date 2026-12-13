@@ -101,9 +101,6 @@ MENU_REGISTRY: tuple[dict[str, Any], ...] = (
     {"code": "topology", "group_code": "business", "label": "图谱构建",
      "route": "/topology", "icon": "topo", "sort_order": 20,
      "required_permission": "topology:read"},
-    {"code": "service-authorization", "group_code": "business", "label": "服务授权",
-     "route": "/service-authorization", "icon": "key", "sort_order": 40,
-     "required_permission": "authorization:manage"},
     {"code": "assistant-config", "group_code": "business", "label": "智能体配置",
      "route": "/assistant-config", "icon": "send", "sort_order": 50,
      "required_permission": "assistant:manage"},
@@ -128,6 +125,7 @@ class MenuService:
 
     # 已撤除的菜单：随版本升级清掉旧库里残留的行（只列明确下线的 code）。
     RETIRED_MENU_CODES: tuple[str, ...] = (
+        "service-authorization",
         "sql-templates", "conversation-config", "knowledge-sets", "assets", "tickets",
         "graph-config")
 

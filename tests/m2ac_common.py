@@ -95,8 +95,11 @@ def cleanup(engine, prefixes=(PREFIX, PREFIX_E2E), collections=()) -> None:
         f"DELETE FROM agent_run WHERE session_id IN (SELECT session_id FROM session_state WHERE {test_session}) OR created_by = 'pytest-m2ac'",
         f"DELETE FROM message WHERE session_id IN (SELECT session_id FROM session_state WHERE {test_session}) OR created_by = 'pytest-m2ac'",
         f"DELETE FROM session_state WHERE ({test_session}) OR created_by = 'pytest-m2ac'",
-        "DELETE FROM public.sys_session WHERE user_id IN (SELECT sys_user_id FROM public.sys_user WHERE username LIKE 'TESTASST%' OR username LIKE 'TESTE2E%')",        "DELETE FROM public.resource_grant WHERE created_by = 'pytest-m2ac' OR subject_id IN (SELECT sys_user_id FROM public.sys_user WHERE username LIKE 'TESTASST%' OR username LIKE 'TESTE2E%')",
+        "DELETE FROM public.sys_session WHERE user_id IN (SELECT sys_user_id FROM public.sys_user WHERE username LIKE 'TESTASST%' OR username LIKE 'TESTE2E%')",
+        "DELETE FROM public.resource_grant WHERE created_by = 'pytest-m2ac' OR (subject_type='USER' AND subject_id IN (SELECT sys_user_id FROM public.sys_user WHERE username LIKE 'TESTASST%' OR username LIKE 'TESTE2E%'))",
+        "DELETE FROM public.resource_grant WHERE subject_type='ROLE' AND subject_id IN (SELECT role_id FROM public.sys_role WHERE code LIKE 'TESTASST%' OR code LIKE 'TESTE2E%')",
         "DELETE FROM public.sys_user_role WHERE user_id IN (SELECT sys_user_id FROM public.sys_user WHERE username LIKE 'TESTASST%' OR username LIKE 'TESTE2E%')",
+        "DELETE FROM public.tool_set WHERE created_by='pytest-m2ac' AND name LIKE 'TESTASST_%'",
         "DELETE FROM public.sys_role_permission WHERE role_id IN (SELECT role_id FROM public.sys_role WHERE code LIKE 'TESTASST%' OR code LIKE 'TESTE2E%')",
         "DELETE FROM public.sys_role WHERE code LIKE 'TESTASST%' OR code LIKE 'TESTE2E%'",
         "DELETE FROM public.sys_user WHERE username LIKE 'TESTASST%' OR username LIKE 'TESTE2E%'",
@@ -284,6 +287,11 @@ def make_user(engine, username: str, perms: list[str]) -> tuple[int, str]:
             " created_by) VALUES (:u, :j, now() + interval '2 hours', now(), :c)"),
             {"u": uid, "j": jti, "c": CREATOR},
         )
+    from backend.core.modules.authorization.service import AuthorizationService
+
+    auth = AuthorizationService()
+    auth.grant("ROLE", role_id, "ASSISTANT", "ASSISTANT", operator=CREATOR)
+    auth.grant("ROLE", role_id, "TOOL", "TOOL_SET", operator=CREATOR)
     return int(uid), jti
 
 
@@ -296,12 +304,41 @@ def mint_token(user_id: int, jti: str) -> str:
     )
 
 
+def grant_test_assistant(monkeypatch, user_id: int, tools: list[str]) -> None:
+    """隔离发布快照，保留真实角色、工具集与工具执行判权。"""
+    from backend.core.modules.assistant.models import ToolSet
+    from backend.core.modules.assistant.service import AssistantService
+    from backend.core.modules.authorization.service import AuthorizationService
+    from backend.shared.common.ids import new_public_id
+    from backend.shared.persistence.base import current_session, transactional
+
+    @transactional()
+    def seed():
+        session = current_session()
+        pid = new_public_id()
+        row = ToolSet(public_id=pid, name=f"TESTASST_{pid}", tools_json=tools, created_by=CREATOR)
+        session.add(row)
+        session.flush()
+        auth = AuthorizationService()
+        role = auth.user_role_ids(user_id)[0]
+        auth.grant("ROLE", role, "TOOL", "TOOL_SET", row.tool_set_id, operator=CREATOR)
+        auth.grant("ROLE", role, "ASSISTANT", "ASSISTANT", 900001, operator=CREATOR)
+        return row.tool_set_id
+
+    tid = seed()
+    monkeypatch.setattr(AssistantService, "active_snapshot", lambda self: {
+        "config_id": 900001, "tool_set_id": tid, "tool_set": {"tools": tools},
+        "tool_enabled": dict.fromkeys(tools, True), "knowledge_set_ids": [],
+    })
+
+
 def grant_ks(user_id: int, ks_id: int | None) -> int:
     """resource_grant 授予知识集（resource_id NULL = 通配）；返回 grant_id。"""
     from backend.core.modules.authorization.service import AuthorizationService
 
     return AuthorizationService().grant(
-        "USER", user_id, "DATA", "KNOWLEDGE_SET", resource_id=ks_id, operator=CREATOR)
+        "ROLE", AuthorizationService().user_role_ids(user_id)[0], "DATA", "KNOWLEDGE_SET",
+        resource_id=ks_id, operator=CREATOR)
 
 
 def bind_real(harness) -> None:

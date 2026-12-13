@@ -237,6 +237,13 @@ def test_sync_api_endpoints(sessionmaker_, monkeypatch):
         ds_id = _mk_ds(db, params={"url": "https://example.invalid/api", "row_path": "items"},
                        sync={"cursor_fields": ["id"]})
     _patch_client(monkeypatch, [{"items": [{"id": 5}]}])
+    # 本用例验证同步端点本身；数据范围以「全部」身份运行（授权表无关）。
+    from backend.core.modules.authorization.service import AuthorizationService
+
+    monkeypatch.setattr(
+        AuthorizationService, "explicit_resource_scope",
+        staticmethod(lambda session, user_id, resource_type: None),
+    )
 
     app = FastAPI()
     app.include_router(datasources_router, prefix="/api/v1")

@@ -36,6 +36,10 @@ import type {
   RuleVersionRowDto,
 } from '@/api/types'
 
+import { useActionConfirm } from '@/composables/useActionConfirm'
+
+const ask = useActionConfirm()
+
 const toast = useToastStore()
 
 /** 规则动作类型中文名（提交仍用英文 code） */
@@ -534,7 +538,7 @@ async function remove(row: RuleVersionRowDto): Promise<void> {
     toast.error('已发布的规则请先停用后再删除')
     return
   }
-  if (!window.confirm(`确认删除规则「${row.code} v${row.version}」？\n\n已被诊断分析引用时会拒绝删除；最后一个版本删除后规则集一并删除。`)) {
+  if (!(await ask(`删除规则「${row.code} v${row.version}」？`, '已被诊断分析引用时会拒绝删除；最后一个版本删除后规则集一并删除。', '删除规则', true))) {
     return
   }
   actingId.value = row.rule_version_id

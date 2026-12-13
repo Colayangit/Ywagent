@@ -32,29 +32,32 @@ OPERATOR = "pytest-m0id"
 GRANTED = {"identity:manage", "authorization:manage"}
 
 
-def _token() -> str:
+def _token(scope: str = "all") -> str:
     from backend.settings import get_settings
 
     cfg = get_settings()
     now = int(time.time())
     return jwt.encode(
         {"user_id": 1, "perm_version": 1, "username": OPERATOR,
-         "jti": f"t-{uuid.uuid4().hex[:8]}", "iat": now, "exp": now + 600},
+         "jti": f"t-{uuid.uuid4().hex[:8]}", "iat": now, "exp": now + 600,
+         "scope": scope},
         cfg.jwt_secret, algorithm=cfg.jwt_algorithm,
     )
 
 
-def _auth() -> dict:
-    return {"Authorization": f"Bearer {_token()}"}
+def _auth(scope: str = "all") -> dict:
+    return {"Authorization": f"Bearer {_token(scope)}"}
 
 
 @pytest.fixture()
 def client():
     def _resolver(claims):  # noqa: ANN001, ANN202
+        codes = ({"identity:manage"} if claims.get("scope") == "identity"
+                 else GRANTED)
         return perm_cache.PermSnapshot(
             user_id=int(claims.get("user_id", 0)),
             perm_version=int(claims.get("perm_version", 0)),
-            permission_codes=frozenset(GRANTED),
+            permission_codes=frozenset(codes),
         )
 
     app = FastAPI()
@@ -212,13 +215,16 @@ def test_roles_permissions_and_cas(client):
         json={"codes": ["no:such:code"]})
     assert bad.status_code == 422
 
+    # 权限保存也会递增角色 revision，CAS 基线要取最新值
+    listed = client.get("/api/v1/roles", headers=_auth()).json()["data"]
+    revision = next(int(r["revision"]) for r in listed if int(r["role_id"]) == role_id)
     ok = client.patch(
         f"/api/v1/roles/{role_id}", headers=_auth(),
-        json={"name": "改名角色", "expected_revision": 1})
+        json={"name": "改名角色", "expected_revision": revision})
     assert ok.status_code == 200, ok.text
     stale = client.patch(
         f"/api/v1/roles/{role_id}", headers=_auth(),
-        json={"name": "再改", "expected_revision": 1})
+        json={"name": "再改", "expected_revision": revision})
     assert stale.status_code == 409
     assert stale.json()["code"] == "COMMON-1409"
 
@@ -297,6 +303,43 @@ def test_permission_catalog_groups_are_complete():
         assert row["description"].strip(), row
     # 每个声明的模块都必须至少有一项权限，避免配置页出现空分组
     assert {row["group"] for row in rows} == set(perm_mod.PERMISSION_GROUPS)
+
+
+def test_identity_manage_cannot_take_over_admin(client):
+    """只有 identity:manage 不得改 ADMIN 的口令或状态，避免重置密码接管账号。"""
+    suffix = _sfx()
+    roles = client.get("/api/v1/roles", headers=_auth()).json()["data"]
+    admin_id = next(int(r["role_id"]) for r in roles if r["code"] == "ADMIN")
+    admin_user = _create_user(client, f"TESTIDSA_ta{suffix}")
+    plain = _create_user(client, f"TESTIDSA_tb{suffix}")
+    try:
+        assert client.put(
+            f"/api/v1/users/{admin_user}/roles", headers=_auth(),
+            json={"role_ids": [admin_id]}).status_code == 200
+
+        denied = client.patch(
+            f"/api/v1/users/{admin_user}", headers=_auth("identity"),
+            json={"password": "NewPassw0rd!"})
+        assert denied.status_code == 403, denied.text
+        assert denied.json()["code"] == "AUTH-1403"
+
+        denied_status = client.patch(
+            f"/api/v1/users/{admin_user}", headers=_auth("identity"),
+            json={"status": "DISABLED"})
+        assert denied_status.status_code == 403, denied_status.text
+
+        allowed = client.patch(
+            f"/api/v1/users/{plain}", headers=_auth("identity"),
+            json={"password": "NewPassw0rd!"})
+        assert allowed.status_code == 200, allowed.text
+
+        ok = client.patch(
+            f"/api/v1/users/{admin_user}", headers=_auth(),
+            json={"password": "NewPassw0rd!"})
+        assert ok.status_code == 200, ok.text
+    finally:
+        client.delete(f"/api/v1/users/{admin_user}", headers=_auth())
+        client.delete(f"/api/v1/users/{plain}", headers=_auth())
 
 
 def test_user_delete_cleans_bindings(client):

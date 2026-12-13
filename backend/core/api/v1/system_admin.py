@@ -111,6 +111,10 @@ def create_user(
     body: UserCreateIn,
     user: AuthContext = Depends(require_permission("identity:manage")),
 ) -> dict:
+    if body.role_ids and "authorization:manage" not in user.permission_codes:
+        from backend.shared.common.errors import ApiError
+
+        raise ApiError("AUTH-1403")
     user_id = _identity.create_user(
         username=body.username, password=body.password,
         display_name=body.display_name or body.username,
@@ -146,6 +150,7 @@ def patch_user(
         password=body.password,
         change_org=body.change_org,
         operator=_actor(user),
+        actor_can_manage_roles="authorization:manage" in user.permission_codes,
     )
     return {"data": {"user_id": user_id}}
 

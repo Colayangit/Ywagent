@@ -21,6 +21,11 @@ param(
 
 $ErrorActionPreference = 'SilentlyContinue'
 $root = Split-Path -Parent $PSScriptRoot
+# 端口与 OPS_* 配置：读项目根 .env（环境变量优先）
+. (Join-Path $PSScriptRoot "load_dotenv.ps1")
+$ApiPort  = if ($DotEnv["API_PORT"])  { [int]$DotEnv["API_PORT"] }  else { 8000 }
+$WebPort = if ($DotEnv["WEB_PORT"]) { [int]$DotEnv["WEB_PORT"] } else { 5173 }
+
 
 function Get-PortOwnerId([int[]]$Ports) {
     Get-NetTCPConnection -LocalPort $Ports -State Listen -ErrorAction SilentlyContinue |
@@ -44,7 +49,7 @@ function Get-WrapperProcess {
 
 function Stop-Stack {
     # Children first (by port / command line), wrappers last, so nothing is orphaned.
-    foreach ($ownerId in (Get-PortOwnerId 8000, 5173)) {
+    foreach ($ownerId in (Get-PortOwnerId $ApiPort, $WebPort)) {
         if ($ownerId) { Stop-Process -Id $ownerId -Force -ErrorAction SilentlyContinue }
     }
     Get-WorkerProcess | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
@@ -53,8 +58,8 @@ function Stop-Stack {
 }
 
 function Show-Status {
-    $api = Get-NetTCPConnection -LocalPort 8000 -State Listen -ErrorAction SilentlyContinue
-    $web = Get-NetTCPConnection -LocalPort 5173 -State Listen -ErrorAction SilentlyContinue
+    $api = Get-NetTCPConnection -LocalPort $ApiPort -State Listen -ErrorAction SilentlyContinue
+    $web = Get-NetTCPConnection -LocalPort $WebPort -State Listen -ErrorAction SilentlyContinue
     $worker = Get-WorkerProcess
     $beat = Get-BeatProcess
 
@@ -72,7 +77,7 @@ function Show-Status {
 
     if ($api) {
         try {
-            $r = Invoke-WebRequest -Uri 'http://127.0.0.1:8000/healthz' -UseBasicParsing -TimeoutSec 5
+            $r = Invoke-WebRequest -Uri ('http://127.0.0.1:' + $ApiPort + '/healthz') -UseBasicParsing -TimeoutSec 5
             Write-Output ("healthz: {0}" -f $r.StatusCode)
         } catch {
             Write-Output ("healthz: error {0}" -f $_.Exception.Message)
@@ -114,7 +119,7 @@ function Wait-Api([int]$TimeoutSec) {
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
     while ((Get-Date) -lt $deadline) {
         try {
-            $r = Invoke-WebRequest -Uri 'http://127.0.0.1:8000/healthz' -UseBasicParsing -TimeoutSec 3
+            $r = Invoke-WebRequest -Uri ('http://127.0.0.1:' + $ApiPort + '/healthz') -UseBasicParsing -TimeoutSec 3
             if ($r.StatusCode -eq 200) { return $true }
         } catch { }
         Start-Sleep -Milliseconds 1500

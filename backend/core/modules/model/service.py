@@ -326,6 +326,15 @@ class ModelQuotaService:
         rows = session.execute(
             stmt.order_by(ModelRoute.capability, ModelRoute.priority.desc())
         ).scalars().all()
+        default_ids: set[int] = set()
+        by_cap: dict[str, list] = {}
+        for r in rows:
+            by_cap.setdefault(r.capability, []).append(r)
+        for _cap, group in by_cap.items():
+            enabled_defaults = [x for x in group if x.route_key is None and x.enabled]
+            if enabled_defaults:
+                best = max(enabled_defaults, key=lambda x: (int(x.priority), int(x.route_id)))
+                default_ids.add(int(best.route_id))
         configs = {
             int(c.config_id): c
             for c in session.execute(select(ModelConfig)).scalars().all()
@@ -334,8 +343,11 @@ class ModelQuotaService:
             int(p.provider_id): p
             for p in session.execute(select(ModelProvider)).scalars().all()
         }
-        return [self._route_view(r, configs.get(int(r.config_id)),
-                                 providers) for r in rows]
+        views = [self._route_view(r, configs.get(int(r.config_id)),
+                                  providers) for r in rows]
+        for view in views:
+            view["is_default"] = int(view["route_id"]) in default_ids
+        return views
 
     def list_configs(self, session: Any, *, capability: str | None = None) -> list[dict]:
         """模型配置清单（只读）：供路由页选择主/回退模型，避免手填 config_id。"""
@@ -418,6 +430,9 @@ class ModelQuotaService:
             row, config,
             {int(provider.provider_id): provider} if provider is not None else {},
         )
+
+    @staticmethod
+
 
     @staticmethod
     def _route_view(row: Any, config: Any = None,

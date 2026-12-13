@@ -9,6 +9,7 @@ import type { AssistantConfigDto } from '@/api/types'
 export interface AgentNavSection {
   key: string
   label: string
+  group?: string
   icon: string
 }
 
@@ -37,6 +38,8 @@ function tone(status: string): 'ok' | 'warning' | 'neutral' | 'critical' {
 }
 
 const ICONS: Record<string, string> = {
+  prompts: 'M5 19h4L20 8l-4-4L5 15zM13 7l4 4M12 20h8',
+  routes: 'M4 5h5v5H4zM15 14h5v5h-5zM9 7h8v7M14 11l3 3 3-3',
   basic: 'M4 4h16v16H4zM8 9h8M8 13h8M8 17h5',
   policy: 'M4 5h16v11H9l-5 4z',
   rules: 'M5 6h14M5 11h14M5 16h9M17 15l2 2 3-4',
@@ -82,9 +85,10 @@ function iconPath(key: string): string {
     </template>
 
     <nav class="aw-side-nav" aria-label="配置类别">
+      <template v-for="item in sections" :key="item.key">
+        <span v-if="item.group" class="nav-group">{{ item.group }}</span>
       <button
-        v-for="item in sections"
-        :key="item.key"
+        :aria-current="item.key === section ? 'page' : undefined"
         type="button"
         class="aw-nav-item"
         :class="{ 'is-active': item.key === section }"
@@ -95,6 +99,7 @@ function iconPath(key: string): string {
         </svg>
         <span>{{ item.label }}</span>
       </button>
+      </template>
     </nav>
   </aside>
 </template>
@@ -184,8 +189,12 @@ function iconPath(key: string): string {
   flex-direction: column;
   gap: 2px;
   margin-top: 4px;
-  padding-top: 10px;
-  border-top: 1px solid var(--aw-border-subtle, var(--line));
+}
+.nav-group {
+  padding: 14px 10px 6px;
+  color: var(--aw-muted);
+  font-size: 12px;
+  font-weight: 600;
 }
 .aw-nav-item {
   display: flex;

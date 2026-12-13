@@ -1,31 +1,42 @@
 <script setup lang="ts">
 /* AI 流式正文：Markdown 排版 + 行内 [n] 引用 + 底部来源细线
  * 普通问答保持正文排版；只有真实结构化数据才由事实卡/工作区承接。 */
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { Citation } from '@/api/types'
 import AgentOrb from './AgentOrb.vue'
 import { renderMarkdown } from '@/utils/markdown'
 
-const props = defineProps<{ text: string; streaming: boolean; citations: Citation[] }>()
+const props = defineProps<{
+  text: string
+  streaming: boolean
+  citations: Citation[]
+  reasoning?: string
+  reasoningLive?: boolean
+}>()
 
-const html = computed(() => {
-  const body = renderMarkdown(props.text)
-  return props.streaming ? `${body}<span class="md-cursor" aria-hidden="true"></span>` : body
-})
+const emit = defineEmits<{ cite: [source: Citation] }>()
+const thinkOpen = ref(false)
+watch(() => Boolean(props.reasoningLive && !props.text), live => {
+  thinkOpen.value = live
+}, { immediate: true })
 
-/* 引用源：按片段去重（同一篇文档会有多条，靠段序号区分），最多显示 8 条；
- * 序号沿用原始位置，保证正文里的 [n] 仍能对上。 */
-const uniqueCitations = computed(() => {
-  const seen = new Set<string>()
-  const out: Array<{ c: Citation; n: number }> = []
-  props.citations.forEach((c, i) => {
-    const key = String(c.chunk_id ?? `${c.document_version_id ?? c.doc_id}:${c.chunk_seq ?? ''}`)
-    if (seen.has(key) || out.length >= 8) return
-    seen.add(key)
-    out.push({ c, n: i + 1 })
-  })
-  return out
-})
+function onBodyClick(ev: MouseEvent) {
+  const button = (ev.target as HTMLElement).closest<HTMLButtonElement>('button[data-cite-n]')
+  if (!button) return
+  const source = props.citations[Number(button.dataset.citeN) - 1]
+  if (source) emit('cite', source)
+}
+
+// 只在渲染后的普通文本中识别引用。跳过代码和链接（包括链接属性）。
+const html = computed(() => renderMarkdown(props.text).replace(
+  /<code\b[^>]*>[\s\S]*?<\/code>|<a\b[^>]*>[\s\S]*?<\/a>|<[^>]*>|\[[Ee]?(\d{1,3})\]/g,
+  (raw, digits?: string) => {
+    const n = Number(digits)
+    if (!n || !props.citations[n - 1]) return raw
+    return '<button class="md-ref" type="button" data-cite-n="' + n +
+      '" title="查看来源 ' + n + '" aria-label="查看来源 ' + n + '">' + n + '</button>'
+  },
+))
 
 /** 章节路径只取末级，避免一行过长 */
 function sectionLeaf(c: Citation): string {
@@ -36,8 +47,8 @@ function sectionLeaf(c: Citation): string {
 }
 
 function metaOf(c: Citation): string {
-  const parts = [`v${c.version}`]
-  if (c.chunk_seq) parts.push(`段 ${c.chunk_seq}`)
+  const parts = c.version ? [`v${c.version}`] : []
+  if (c.chunk_seq != null) parts.push(`段 ${c.chunk_seq}`)
   const leaf = sectionLeaf(c)
   if (leaf) parts.push(leaf)
   if (c.page) parts.push(`P${c.page}`)
@@ -52,16 +63,25 @@ function metaOf(c: Citation): string {
       <span class="ai-name">智能运维助手</span>
       <span v-if="props.streaming" class="ai-live"><i />生成中</span>
     </div>
-    <!-- renderMarkdown 内部已做全量转义，只输出受控标签 -->
-    <div class="ai-text md" v-html="html" />
-    <div v-if="uniqueCitations.length" class="srcs">
-      <div class="srcs-title">依据 · {{ uniqueCitations.length }} 条</div>
-      <div v-for="item in uniqueCitations" :key="item.c.chunk_id ?? item.n" class="src-row">
-        <span class="src-idx">{{ item.n }}</span>
-        <span class="src-doc">{{ item.c.doc_name || item.c.doc_id }}</span>
-        <span class="src-meta">{{ metaOf(item.c) }}</span>
-      </div>
+    <div v-if="reasoning" class="think">
+      <button class="think-toggle" type="button" :aria-expanded="thinkOpen" @click="thinkOpen = !thinkOpen">
+        <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M6 3l5 5-5 5" stroke="currentColor" fill="none" stroke-width="1.6"/>
+        </svg>
+        {{ reasoningLive ? '正在思考…' : '思考过程' }}
+      </button>
+      <div v-show="thinkOpen" class="think-body">{{ reasoning }}</div>
     </div>
+    <div class="ai-text md" :class="{ streaming: streaming && text }" @click="onBodyClick" v-html="html" />
+    <details v-if="citations.length" class="srcs">
+      <summary class="srcs-title">参考来源 · {{ citations.length }} 条</summary>
+      <button v-for="(c, index) in citations" :key="index" class="src-row"
+              type="button" title="查看命中分段" @click="emit('cite', c)">
+        <span class="src-idx">{{ index + 1 }}</span>
+        <span class="src-doc">{{ c.doc_name || c.doc_id || '来源文档' }}</span>
+        <span class="src-meta">{{ metaOf(c) }}</span>
+      </button>
+    </details>
   </div>
 </template>
 
@@ -103,12 +123,23 @@ function metaOf(c: Citation): string {
   }
 }
 
-/* ── Markdown 正文 ─────────────────────────────────────────── */
+.think { margin-bottom: 14px; font-size: 12px; color: var(--txt-2); }
+.think-toggle {
+  display: inline-flex; align-items: center; gap: 5px; cursor: pointer;
+  border: 0; background: transparent; color: inherit; font: inherit; padding: 4px 0;
+}
+.think-toggle:hover { color: var(--txt); }
+.think-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
+.think-body {
+  margin: 6px 0 0 6px; border-left: 2px solid var(--line-hi, var(--line));
+  padding: 8px 14px; background: color-mix(in srgb, var(--txt) 3%, transparent);
+  border-radius: 0 8px 8px 0; white-space: pre-wrap; line-height: 1.7; overflow-wrap: anywhere;
+}
 .md {
-  font-size: 13.5px;
-  line-height: 1.86;
+  font-size: 14px;
+  line-height: 1.78;
   color: var(--txt);
-  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 .md :deep(p) {
   margin: 0 0 10px;
@@ -141,14 +172,14 @@ function metaOf(c: Citation): string {
   color: var(--txt-2);
 }
 .md :deep(strong) {
-  font-weight: 680;
-  color: #f2f4f9;
+  font-weight: 610;
+  color: var(--txt-strong);
 }
 .md :deep(em) {
   color: var(--txt-strong);
 }
 .md :deep(a) {
-  color: #b9cbe4;
+  color: var(--acc);
   text-decoration: underline;
   text-decoration-color: rgba(145, 168, 204, 0.4);
   text-underline-offset: 2px;
@@ -160,7 +191,7 @@ function metaOf(c: Citation): string {
   background: rgba(0, 0, 0, 0.3);
   font-family: var(--font-mono);
   font-size: 0.88em;
-  color: #c9d6e6;
+  color: var(--txt);
 }
 .md :deep(pre) {
   position: relative;
@@ -180,7 +211,7 @@ function metaOf(c: Citation): string {
   background: none;
   font-size: 12px;
   line-height: 1.7;
-  color: #c3cede;
+  color: var(--txt);
 }
 .md :deep(pre[data-lang])::before {
   content: attr(data-lang);
@@ -199,25 +230,25 @@ function metaOf(c: Citation): string {
   padding-left: 20px;
 }
 .md :deep(li) {
-  margin: 4px 0;
-  padding-left: 2px;
+  margin: 8px 0;
+  padding-left: 4px;
 }
 .md :deep(li)::marker {
-  color: rgba(145, 168, 204, 0.7);
+  color: var(--txt-3);
 }
 .md :deep(blockquote) {
   margin: 12px 0;
   padding: 8px 13px;
-  border-left: 2px solid rgba(145, 168, 204, 0.5);
+  border-left: 2px solid var(--line);
   border-radius: 0 8px 8px 0;
-  background: rgba(145, 168, 204, 0.055);
+  background: var(--panel-2, rgba(145, 168, 204, 0.055));
   color: var(--txt-2);
 }
 .md :deep(hr) {
   margin: 18px 0;
   border: 0;
   height: 1px;
-  background: linear-gradient(90deg, transparent, rgba(187, 188, 203, 0.22), transparent);
+  background: linear-gradient(90deg, transparent, var(--line), transparent);
 }
 .md :deep(.md-table-wrap) {
   margin: 12px 0;
@@ -255,25 +286,18 @@ function metaOf(c: Citation): string {
   background: rgba(255, 255, 255, 0.022);
 }
 .md :deep(.md-ref) {
-  display: inline-grid;
-  place-items: center;
-  min-width: 15px;
-  height: 15px;
-  padding: 0 3px;
-  margin: 0 1px 0 2px;
-  border-radius: 4px;
-  background: rgba(145, 168, 204, 0.16);
-  color: #cdd8e8;
-  font-family: var(--font-mono);
-  font-size: 9.5px;
-  line-height: 1;
-  vertical-align: 4px;
+  display: inline-grid; place-items: center;
+  min-width: 17px; height: 17px; padding: 0 4px; margin: 0 2px;
+  border: 0; border-radius: 6px; vertical-align: 3px;
+  background: color-mix(in srgb, var(--acc) 13%, transparent);
+  color: var(--txt-2); font: 600 10px/1 var(--font-ui);
   cursor: pointer;
 }
-.md :deep(.md-ref:hover) {
-  background: rgba(145, 168, 204, 0.3);
+.md :deep(.md-ref:hover), .md :deep(.md-ref:focus-visible) {
+  color: var(--txt); outline: 1px solid var(--acc);
 }
-.md :deep(.md-cursor) {
+.md.streaming :deep(> :last-child)::after {
+  content: '';
   display: inline-block;
   width: 7px;
   height: 14px;
@@ -295,14 +319,10 @@ function metaOf(c: Citation): string {
   border-top: 1px solid var(--line);
 }
 .srcs-title {
-  margin-bottom: 3px;
-  font-family: var(--font-mono);
-  font-size: 9.5px;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--txt-3);
+  color: var(--txt-2); font-size: 12px; cursor: pointer; padding: 3px 0;
 }
 .src-row {
+  cursor: pointer; width: 100%; background: none; border: 0; text-align: left;
   display: flex;
   align-items: baseline;
   gap: 8px;
@@ -311,6 +331,7 @@ function metaOf(c: Citation): string {
   color: var(--txt-2);
   border-bottom: 1px solid rgba(187, 188, 203, 0.045);
 }
+.src-row:hover { background: var(--panel-2, rgba(145, 168, 204, 0.08)); }
 .src-row:last-child {
   border-bottom: 0;
 }
@@ -322,7 +343,7 @@ function metaOf(c: Citation): string {
   height: 15px;
   border-radius: 4px;
   background: rgba(145, 168, 204, 0.14);
-  color: #cdd8e8;
+  color: var(--txt-2);
   font-family: var(--font-mono);
   font-size: 9.5px;
 }

@@ -37,10 +37,15 @@ import {
   type ModelCapabilityField,
   type ModelCapabilitySpec,
   type ProviderModelDto,
+  setDefaultModelRoute,
 } from '@/api/endpoints'
 import type { ModelUsageDto } from '@/api/types'
 
 type Capability = 'CHAT' | 'EMBEDDING' | 'RERANK' | 'OCR' | 'OTHER'
+
+import { useActionConfirm } from '@/composables/useActionConfirm'
+
+const ask = useActionConfirm()
 
 const toast = useToastStore()
 
@@ -93,7 +98,7 @@ const routeColumns: TableColumn[] = [
   { key: 'provider', title: '供应方', width: '150px' },
   { key: 'modelName', title: '模型', width: '190px', mono: true },
   { key: 'priority', title: '优先级', width: '80px', mono: true },
-  { key: 'quotaRef', title: '配额引用', width: '130px', mono: true },
+  { key: 'isDefault', title: '默认', width: '70px' },
   { key: 'enabled', title: '状态', width: '90px' },
   { key: 'actions', title: '操作', width: '200px' },
 ]
@@ -311,7 +316,7 @@ async function toggleProvider(row: AdminRow, next = !Boolean(row.enabled)): Prom
 }
 
 async function removeProvider(row: AdminRow): Promise<void> {
-  if (!window.confirm(`删除供应商「${String(row.name ?? '')}」？其下仍有模型配置时会被拒绝。`)) return
+  if (!(await ask(`删除供应商「${String(row.name ?? '')}」？`, '其下仍有模型配置时会被拒绝。', '删除供应商', true))) return
   try {
     await deleteModelProvider(num(row.providerId))
     toast.success('供应商已删除')
@@ -675,9 +680,7 @@ async function toggleConfig(row: AdminRow, next = !Boolean(row.enabled)): Promis
 }
 
 async function removeConfig(row: AdminRow): Promise<void> {
-  if (!window.confirm(
-    `删除模型「${String(row.modelName ?? '')}」？\n仍被启用中的路由引用时会被拒绝；已停用的路由会随模型一起清理。`,
-  )) return
+  if (!(await ask(`删除模型「${String(row.modelName ?? '')}」？`, '仍被启用中的路由引用时会被拒绝；已停用的路由会随模型一起清理。', '删除模型', true))) return
   try {
     const res = await deleteModelConfig(num(row.configId))
     const dropped = Array.isArray(res?.deleted_routes) ? res.deleted_routes.length : 0
@@ -795,9 +798,31 @@ async function toggleRoute(row: AdminRow, next = !Boolean(row.enabled)): Promise
   }
 }
 
+async function setDefaultRoute(row: AdminRow): Promise<void> {
+  if (row.routeKey) {
+    toast.error('具名路由（路由键非空）不参与平台默认，无法设为默认')
+    return
+  }
+  if (row.isDefault) {
+    toast.success('该路由已是默认路由')
+    return
+  }
+  if (!row.enabled) {
+    toast.error('请先启用该路由，再设为默认')
+    return
+  }
+  try {
+    await setDefaultModelRoute(Number(row.routeId))
+    toast.success(`已设为默认路由${row.modelName ? `（${row.modelName}）` : ''}`)
+    await load()
+  } catch (e) {
+    toast.error(`设置失败：${message(e, '操作失败')}`)
+  }
+}
+
 async function removeRoute(row: AdminRow): Promise<void> {
   const label = row.routeKey ? `路由「${String(row.routeKey)}」` : '平台默认路由'
-  if (!window.confirm(`删除${label}？删除后对应能力将无法调用该模型。`)) return
+  if (!(await ask(`删除${label}？`, '删除后对应能力将无法调用该模型。', '删除路由', true))) return
   try {
     await deleteModelRoute(num(row.routeId))
     toast.success('模型路由已删除')
@@ -898,9 +923,8 @@ async function toggleQuota(row: AdminRow, next = !Boolean(row.enabled)): Promise
   <div class="page">
     <header class="page-head">
       <div>
-        <p class="page-kicker">系统配置 · 模型与路由</p>
         <h1 class="page-title">模型配置</h1>
-              </div>
+      </div>
       <div class="head-actions">
         <BaseButton v-if="tab === 'providers'" type="primary" @click="openProvider()">新建供应商</BaseButton>
         <BaseButton v-else-if="tab === 'configs'" type="primary" @click="openConfig()">新建模型</BaseButton>
@@ -1022,6 +1046,10 @@ async function toggleQuota(row: AdminRow, next = !Boolean(row.enabled)): Promise
       row-key="routeId"
     >
       <template #cell-routeKey="{ value }">{{ value || '平台默认' }}</template>
+      <template #cell-isDefault="{ row }">
+        <StatusTag v-if="(row as AdminRow).isDefault" tone="ok" text="默认" />
+        <span v-else style="color: var(--txt-3)">—</span>
+      </template>
       <template #cell-provider="{ value }">{{ value || '—' }}</template>
       <template #cell-modelName="{ value }">{{ value || '—' }}</template>
       <template #cell-enabled="{ row }">
@@ -1041,6 +1069,7 @@ async function toggleQuota(row: AdminRow, next = !Boolean(row.enabled)): Promise
           <BaseButton @click="openRoute(row as AdminRow)">编辑</BaseButton>
           <MoreActions
             :actions="[
+              { label: '设为默认', disabled: Boolean((row as AdminRow).routeKey) || Boolean((row as AdminRow).isDefault) || !(row as AdminRow).enabled, onClick: () => setDefaultRoute(row as AdminRow) },
               { label: '删除', danger: true, onClick: () => removeRoute(row as AdminRow) },
             ]"
           />
@@ -1418,7 +1447,7 @@ async function toggleQuota(row: AdminRow, next = !Boolean(row.enabled)): Promise
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 30px;
+  height: 32px;
   padding: 0 11px;
   border-radius: 9px;
   border: 1px solid var(--line);

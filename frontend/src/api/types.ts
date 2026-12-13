@@ -9,6 +9,8 @@ export type SseEventType =
   | 'evidence.ready'
   | 'candidates.ready'
   | 'text.delta'
+  | 'reasoning.delta'
+  | 'reasoning.done'
   | 'citations.ready'
   | 'run.completed'
   | 'run.failed'
@@ -81,6 +83,8 @@ export interface Citation {
   chunk_id?: string
   page?: number
   section?: string
+  /** 命中片段文本（检索时快照，用于来源详情展示） */
+  snippet?: string
 }
 
 /** 运行详情（GET /runs/{id}，按后端原始 snake_case 消费） */
@@ -141,7 +145,7 @@ export type MessagePart =
   | { kind: 'user'; who: string; text: string }
   | { kind: 'tool'; tool: ToolRun }
   | { kind: 'facts'; card: FactCard }
-  | { kind: 'ai'; text: string; streaming: boolean; citations: Citation[] }
+  | { kind: 'ai'; text: string; streaming: boolean; citations: Citation[]; reasoning?: string; reasoningLive?: boolean }
   | { kind: 'candidates'; set: CandidateSet; chosenIndex: number | null; remainMs: number }
 
 export interface ChatMessage {
@@ -1209,6 +1213,8 @@ export interface ServiceAuthCatalogDto {
     roles: ServiceAuthRoleDto[]
   }
   resources: {
+    datasources: { datasourceId: number; name: string; status: string }[]
+    assets: { assetId: string; name: string }[]
     knowledgeSets: {
       ksId: number
       name: string
@@ -1243,6 +1249,9 @@ export interface ServiceAuthSubjectDto {
 }
 
 export interface ServiceAuthDetailDto {
+  datasourceIds: number[]
+  assetIds: string[]
+  wildcardTypes?: string[]
   subjectType: 'USER' | 'ROLE'
   subjectId: number
   subjectName: string
@@ -1288,8 +1297,9 @@ export interface AssistantConfigDto {
   tool_set_id: number | null
   tool_enabled: Record<string, unknown>
   prompt_template_ref: string | null
+  prompt_overrides: Record<string, string> | null
   conversation_policy: ConversationPolicyDto
-  status: 'DRAFT' | 'PUBLISHED'
+  status: 'DRAFT' | 'PUBLISHED' | 'DISABLED'
   revision: number
 }
 
@@ -1377,7 +1387,8 @@ export interface AssistantConfigSaveBody {
   rule_set_id: number | null
   tool_set_id: number | null
   tool_enabled: Record<string, unknown>
-  prompt_template_ref: string | null
+  prompt_template_ref?: string | null
+  prompt_overrides?: Record<string, string> | null
   conversation_policy?: ConversationPolicyDto | null
   config_id?: number | null
   expected_revision?: number | null

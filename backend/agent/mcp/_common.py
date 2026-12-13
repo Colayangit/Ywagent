@@ -57,6 +57,10 @@ def whitelist(registry: ToolRegistry, server_name: str) -> list[ToolSpec]:
 
 
 def error_payload(exc: ApiError) -> dict[str, Any]:
+
+    import logging as _lg
+    _lg.getLogger("dbg").error("error_payload called: %s | %s", exc.code,
+                               getattr(exc, "details", None))
     """ApiError → 07 §6 错误体（不携带 details，避免内部信息外泄）。"""
     return {
         "status": _ERROR_STATUS.get(exc.code, "SERVICE_ERROR"),

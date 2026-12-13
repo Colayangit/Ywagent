@@ -10,6 +10,9 @@
 发现，以及 incident/metric/risk/topology 的内部 `asset_id` 引用仍依赖这些表。
 存量 `resource_grant.resource_type='ASSET'` 行同样保留（运行期数据裁剪仍在用），
 服务授权页不再展示；下次对某主体做全量保存时会按缺失项置 REVOKED。
+
+> 后续口径：M4-56（`m4_0023_drop_asset`）已删除上述三张表；0027 起 `ASSET`
+> 仅作为「数据范围」判权维度恢复展示，不是资产台账或资产管理页面。
 """
 
 from __future__ import annotations

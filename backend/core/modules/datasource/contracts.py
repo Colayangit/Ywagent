@@ -1,7 +1,7 @@
 """DataSourceContract 的 core 实现（M2-AG-06 / 02 §3.4）。
 
 - 只接收 run_token；函数权限 `tool:datasource:query`。
-- 数据范围（AC-02）：存在显式 DATASOURCE 授权时，模板所属数据源必须在集合内。
+- 数据范围（AC-02）：无授权拒绝，仅显式通配可访问所有数据源。
 - 只读：仅执行已启用模板（管理员预置参数化 SELECT），不接受自由 SQL。
 """
 
@@ -34,6 +34,8 @@ class DataSourceContractAdapter:
             session, user_id, "DATASOURCE")
         if scope is None:
             return None
+        if not scope:
+            raise ApiError("AUTH-1403", details={"reason": "datasource_scope"})
         return {int(item) for item in scope}
 
     def list_tables(

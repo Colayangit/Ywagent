@@ -220,15 +220,14 @@ def _clip_to_scope(result: dict[str, Any], allowed: set[int]) -> dict[str, Any]:
         nodes: list[dict[str, Any]] = []
         for node in original:
             asset_id = node.get("asset_id")
-            if asset_id is None or int(asset_id) in allowed:
+            if asset_id is not None and int(asset_id) in allowed:
                 nodes.append(node)
-                if asset_id is not None:
-                    seen.add(int(asset_id))
+                seen.add(int(asset_id))
             else:
                 hidden_total += 1
                 nodes.append({
                     "hidden": True,
-                    "label": node.get("asset_type") or node.get("label"),
+                    "label": "未授权资产",
                 })
         clipped.append({**path, "nodes": nodes})
     note = result.get("coverage_note")

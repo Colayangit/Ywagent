@@ -17,6 +17,10 @@ import {
 } from '@/api/endpoints'
 import type { UserPreferenceDto } from '@/api/types'
 
+import { useActionConfirm } from '@/composables/useActionConfirm'
+
+const ask = useActionConfirm()
+
 const toast = useToastStore()
 const prefs = ref<UserPreferenceDto[]>([])
 const loading = ref(false)
@@ -101,7 +105,7 @@ async function submit(): Promise<void> {
 async function remove(row: AdminRow): Promise<void> {
   const raw = row.raw as UserPreferenceDto | undefined
   if (!raw) return
-  if (!window.confirm(`删除偏好 ${raw.key}？删除后不再随会话装载。`)) return
+  if (!(await ask(`删除偏好 ${raw.key}？`, '删除后不再随会话装载。', '删除偏好', true))) return
   error.value = ''
   try {
     await deletePreference(raw.key, raw.revision)

@@ -98,6 +98,12 @@ class ToolExecutor:
             self._audit(run_id, spec, args_digest, "DENIED", 0, None, "TOOL-1403")
             raise ApiError("TOOL-1403", details={"tool": name, "reason": "disabled_by_assistant"})
 
+        try:
+            contracts.contract_impl("authorized_assistant")(ctx.user_id, name)
+        except ApiError:
+            self._audit(run_id, spec, args_digest, "DENIED", 0, None, "AUTH-1403")
+            raise
+
         # 输入校验（input_schema.required 键必须齐备）
         missing_keys = [k for k in spec.input_schema.get("required", []) if k not in args]
         if missing_keys:

@@ -130,9 +130,8 @@ async function toggleVisible(row: AdminRow, next = !row.visible): Promise<void> 
   <div class="page">
     <header class="page-head">
       <div>
-        <p class="page-kicker">系统配置 · 导航注册</p>
         <h1 class="page-title">菜单管理</h1>
-              </div>
+      </div>
       <div class="head-actions">
         <BaseButton @click="load">刷新</BaseButton>
       </div>

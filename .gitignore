@@ -1,23 +1,49 @@
+# ===== 环境与密钥（绝不提交！）=====
+.env
+.env.local
+frontend/.env.local
+*.pem
+
+# ===== Python =====
 __pycache__/
 *.py[cod]
+*.egg-info/
+.venv/
+venv/
 .pytest_cache/
 .ruff_cache/
 .import_linter_cache/
-*.egg-info/
-.venv/
+.mypy_cache/
+
+# ===== Node =====
 node_modules/
-dist/
-build/
-.env
-.env.*
-!.env.example
+frontend/dist/
+frontend/.vite/
+
+# ===== 日志与运行时文件 =====
 *.log
-*.db
-*.pem
-*.key
-_backup_v13/
-_backup_v14/
-_v14/
+_celerybeat-schedule*
+_api.log
+_web.log
+_worker.log
+_beat.log
+.preview.err
+.preview.log
+
+# ===== 备份与临时产物 =====
+_backup_*/
+_backup_*
+theme_backup/
+shots/
 .github-docs-publish/
-*.zip
-*.out
+.taste-skill/
+*.bak
+_mint.txt
+_config_inventory.txt
+
+# ===== 其它 =====
+.DS_Store
+Thumbs.db
+
+# ===== 离线交付包（大体积二进制，不入库）=====
+offline-package/

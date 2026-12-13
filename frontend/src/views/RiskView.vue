@@ -333,7 +333,6 @@ function indicatorName(id: number): string {
   <div class="page">
     <header class="page-head">
       <div>
-        <p class="page-kicker">通用配置 · 风险预测</p>
         <h1 class="page-title">风险预测</h1>
       </div>
       <div class="toolbar">

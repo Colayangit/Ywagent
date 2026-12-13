@@ -77,7 +77,14 @@ def _app() -> FastAPI:
 
 
 @pytest.fixture()
-def client(sessionmaker_):
+def client(sessionmaker_, monkeypatch):
+    from backend.core.modules.authorization.service import AuthorizationService
+
+    monkeypatch.setattr(
+        AuthorizationService, "explicit_resource_scope",
+        staticmethod(lambda session, user_id, resource_type: None),
+    )
+
     def _resolver(claims):  # noqa: ANN001, ANN202
         return perm_cache.PermSnapshot(
             user_id=int(claims.get("user_id", 0)),
@@ -399,6 +406,30 @@ def test_create_object_datasource_via_api(client, monkeypatch):
     })
     assert bad.status_code == 422
     assert bad.json()["code"] == "COMMON-0422"
+
+
+def test_datasource_rest_respects_data_scope(client, monkeypatch):
+    """REST 与智能体工具同口径：无 DATASOURCE 授权不可见、不可读单个数据源。"""
+    from backend.core.modules.authorization.service import AuthorizationService
+
+    ds_id = _mk_ds("HTTP", {"url": "https://example.invalid/api", "row_path": "items"})
+    other = int(ds_id) + 100000
+    monkeypatch.setattr(
+        AuthorizationService, "explicit_resource_scope",
+        staticmethod(lambda session, user_id, resource_type: [other]),
+    )
+    lst = client.get("/api/v1/datasources", headers=_auth(), params={"page_size": 200})
+    assert lst.status_code == 200
+    assert all(d["datasource_id"] != ds_id for d in lst.json()["data"])
+    denied = client.get(f"/api/v1/datasources/{ds_id}", headers=_auth())
+    assert denied.status_code == 403 and denied.json()["code"] == "AUTH-1403"
+
+    monkeypatch.setattr(
+        AuthorizationService, "explicit_resource_scope",
+        staticmethod(lambda session, user_id, resource_type: [ds_id]),
+    )
+    ok = client.get(f"/api/v1/datasources/{ds_id}", headers=_auth())
+    assert ok.status_code == 200 and ok.json()["data"]["datasource_id"] == ds_id
 
 
 def test_dataclass_datasource_row_untouched_by_dryrun(client, monkeypatch):

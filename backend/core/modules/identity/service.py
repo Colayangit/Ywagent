@@ -116,6 +116,34 @@ class IdentityService:
         return count
 
     @staticmethod
+    def renew_token(claims: dict[str, Any]) -> str:
+        """滑动续期：同 jti 顺延 exp 重新签发（不新建会话行）。
+
+        会话硬上限仍由 sys_session.expires_at（登录起 12h）与服务端吊销兜底。"""
+        cfg = get_settings()
+        now = utcnow()
+        renewed = dict(claims)
+        renewed["iat"] = int(now.timestamp())
+        renewed["exp"] = now + timedelta(minutes=cfg.access_token_expire_min)
+        return jwt.encode(renewed, cfg.jwt_secret, algorithm=cfg.jwt_algorithm)
+
+    @staticmethod
+    def should_renew(claims: dict[str, Any], threshold_min: int | None = None) -> bool:
+        """剩余有效期低于阈值（默认 OPS_ACCESS_TOKEN_RENEW_THRESHOLD_MIN）→ True。"""
+        from backend.settings import get_settings
+
+        cfg = get_settings()
+        threshold = (cfg.access_token_renew_threshold_min
+                     if threshold_min is None else threshold_min)
+        exp = claims.get("exp")
+        if not exp:
+            return False
+        from datetime import datetime, timezone
+
+        remaining = datetime.fromtimestamp(int(exp), tz=timezone.utc) - utcnow()
+        return remaining.total_seconds() <= threshold * 60
+
+    @staticmethod
     def _issue_token(user: SysUser, ip: str, user_agent: str) -> tuple[str, dict[str, Any]]:
         """签发 JWT + 写 sys_session（同事务）。"""
         cfg = get_settings()
@@ -158,6 +186,7 @@ class IdentityService:
             record_standalone(
                 event_code=EVT_LOGIN_FAILED, subject_type="USER", subject_id=username,
                 result="DENIED", detail={"reason": "no_such_user"},
+            created_by=username,
             )
             raise ApiError("AUTH-1001")
 
@@ -165,12 +194,14 @@ class IdentityService:
             record_standalone(
                 event_code=EVT_ACCOUNT_LOCKED, subject_type="USER", subject_id=username,
                 result="DENIED", detail={"reason": "locked"},
+            created_by=username,
             )
             raise ApiError("AUTH-1004", details={"username": username})
         if user.status == "DISABLED":
             record_standalone(
                 event_code=EVT_LOGIN_FAILED, subject_type="USER", subject_id=username,
                 result="DENIED", detail={"reason": "disabled"},
+            created_by=username,
             )
             raise ApiError("AUTH-1001")
 
@@ -180,11 +211,13 @@ class IdentityService:
                 record_standalone(
                     event_code=EVT_ACCOUNT_LOCKED, subject_type="USER", subject_id=username,
                     result="DENIED", detail={"failures": failures},
+            created_by=username,
                 )
                 raise ApiError("AUTH-1004", details={"username": username, "failures": failures})
             record_standalone(
                 event_code=EVT_LOGIN_FAILED, subject_type="USER", subject_id=username,
                 result="DENIED", detail={"failures": failures},
+            created_by=username,
             )
             raise ApiError("AUTH-1001")
 
@@ -200,6 +233,7 @@ class IdentityService:
             object_id=claims["jti"],
             result="SUCCESS",
             detail={"ip": ip, "perm_version": int(user.perm_version)},
+            created_by=username,
         )
         session.flush()
         return {
@@ -663,7 +697,7 @@ class IdentityService:
         self, user_id: int, display_name: str | None = None,
         org_id: int | None = None, status: str | None = None,
         password: str | None = None, operator: str = "api",
-        change_org: bool = False,
+        change_org: bool = False, actor_can_manage_roles: bool = True,
     ) -> None:
         session = current_session()
         assert session is not None
@@ -672,6 +706,14 @@ class IdentityService:
             raise ApiError("COMMON-0404", details={"user_id": user_id})
         if status is not None and status not in ("ACTIVE", "LOCKED", "DISABLED"):
             raise ApiError("COMMON-0422", details={"field": "status", "reason": "invalid_status"})
+        if (password is not None or status is not None) and not actor_can_manage_roles:
+            # 用户管理与角色授权分权：只有 identity:manage 的操作者不得改 ADMIN 的
+            # 口令或状态，否则可重置管理员密码接管账号，绕过 authorization:manage。
+            from backend.core.modules.authorization.service import AuthorizationService
+
+            if AuthorizationService.user_has_role_code(session, int(user_id), "ADMIN"):
+                raise ApiError("AUTH-1403", details={
+                    "reason": "admin_account_requires_authorization_manage"})
         if password is not None:
             if len(password) < 8:
                 raise ApiError("COMMON-0422", details={
@@ -679,7 +721,13 @@ class IdentityService:
             user.password_hash = hash_password(password)
         if display_name is not None:
             user.display_name = display_name
-        if status is not None:
+        if status is not None and status != user.status:
+            from backend.core.modules.authorization.service import AuthorizationService
+
+            if status != "ACTIVE" and AuthorizationService.user_has_role_code(session, user_id, "ADMIN"):
+                if not AuthorizationService.count_other_active_admins(session, user_id):
+                    raise ApiError("COMMON-0409", details={"reason": "last_admin_protected"})
+            AuthorizationService.bump_perm_version(session, [user_id])
             user.status = status
         if change_org:
             if org_id is not None and session.get(SysOrg, int(org_id)) is None:
@@ -733,13 +781,13 @@ class IdentityService:
 
         username = user.username
         session.execute(delete(SysSession).where(SysSession.user_id == target_id))
-        authz.purge_user_bindings(session, target_id)
+        authz.purge_user_bindings(session, target_id, operator=operator)
         from backend.core.modules.identity.models import EmbedToken, SysApiKey
 
         session.execute(update(SysApiKey).where(
-            SysApiKey.owner_user_id == target_id).values(owner_user_id=None))
+            SysApiKey.owner_user_id == target_id).values(owner_user_id=None, revoked_at=utcnow()))
         session.execute(update(EmbedToken).where(
-            EmbedToken.issued_by_user_id == target_id).values(issued_by_user_id=None))
+            EmbedToken.issued_by_user_id == target_id).values(issued_by_user_id=None, revoked_at=utcnow()))
         session.delete(user)
         session.flush()
         record(

@@ -45,7 +45,8 @@ export const useSessionStore = defineStore('session', () => {
       parts: [{ kind: 'ai', text: '', streaming: true, citations: [] }],
     }
     messages.value.push(msg)
-    return { msg, part: msg.parts[0] as Extract<MessagePart, { kind: 'ai' }> }
+    const stored = messages.value[messages.value.length - 1]
+    return { msg: stored, part: stored.parts[0] as Extract<MessagePart, { kind: 'ai' }> }
   }
 
   function pushPart(part: MessagePart) {
@@ -129,13 +130,25 @@ export const useSessionStore = defineStore('session', () => {
         break
       case 'text.delta': {
         const { part } = ensureAiPart()
+        if (part.kind === 'ai' && part.reasoningLive) part.reasoningLive = false
         part.text += d.text as string
+        break
+      }
+      case 'reasoning.delta': {
+        const { part } = ensureAiPart()
+        part.reasoning = (part.reasoning ?? '') + (d.text as string)
+        part.reasoningLive = true
+        break
+      }
+      case 'reasoning.done': {
+        const { part } = ensureAiPart()
+        part.reasoningLive = false
         break
       }
       case 'citations.ready': {
         const { part } = ensureAiPart()
         part.citations = d.citations as Citation[]
-        part.streaming = false
+        // 检索引用通常先于正文到达，流结束时再关闭消息。
         break
       }
       case 'candidates.ready':
@@ -206,7 +219,7 @@ export const useSessionStore = defineStore('session', () => {
 
   function finishStreaming() {
     for (const message of messages.value.slice(runMessageStart)) {
-      for (const part of message.parts) if (part.kind === 'ai') part.streaming = false
+      for (const part of message.parts) if (part.kind === 'ai') { part.streaming = false; part.reasoningLive = false }
     }
   }
 

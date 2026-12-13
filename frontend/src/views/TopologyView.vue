@@ -21,6 +21,12 @@ import {
   fetchDatasources,
   fetchGraphBuilds,
   fetchGraphView,
+  fetchGraphWebhooks,
+  createGraphWebhook,
+  deleteGraphWebhook,
+  fetchGraphWebhookLastPayload,
+  suggestWebhookMappingAi,
+  updateGraphWebhookMapping,
   fetchRelationSources,
   importTopology,
   previewRelationSource,
@@ -40,6 +46,17 @@ import RelationSourceWizard from '@/components/topology/RelationSourceWizard.vue
 import GraphEchart from '@/components/topology/GraphEchart.vue'
 
 type TabKey = 'sources' | 'preview' | 'match' | 'relations' | 'builds' | 'graph'
+
+import { useActionConfirm } from '@/composables/useActionConfirm'
+
+const ask = useActionConfirm()
+
+function message(e: unknown, fallback: string): string {
+  const anyE = e as { body?: { message?: string; details?: { reason?: string } }; message?: string }
+  const reason = anyE?.body?.details?.reason
+  const base = anyE?.body?.message || anyE?.message || fallback
+  return reason ? `${base}（${reason}）` : base
+}
 
 const toast = useToastStore()
 
@@ -72,6 +89,203 @@ const STEPS = [
 
 const activeTab = ref<TabKey>('sources')
 const error = ref('')
+
+/* ---------- 推送接入（webhook） ---------- */
+const hookOpen = ref(false)
+const hookList = ref<Array<{ webhookSourceId: number; name: string; code: string; publish: boolean; status: string; mappingReady: boolean; hasSample: boolean }>>([])
+const hookCreating = ref(false)
+const hookForm = ref({ name: '', code: '', path: '', fromField: '', toField: '', typeField: '', type: 'DEPENDS_ON', assetType: 'Service', publish: false })
+const hookCreated = ref<{ token: string; url: string } | null>(null)
+
+const hookSample = ref('')
+const hookParsed = ref<{ fields: string[]; rows: number; path: string } | null>(null)
+const hookAiLoading = ref(false)
+
+function parseSampleJson(): void {
+  let doc: unknown
+  try {
+    doc = JSON.parse(hookSample.value)
+  } catch {
+    toast.error('样例不是合法 JSON，请检查内容')
+    return
+  }
+  const isRowList = (v: unknown) =>
+    Array.isArray(v) && v.length > 0 && v.every(x => typeof x === 'object' && x !== null)
+  let found: { rows: Record<string, unknown>[]; path: string } | null = null
+  if (isRowList(doc)) {
+    found = { rows: doc as Record<string, unknown>[], path: '' }
+  } else {
+    const queue: Array<{ v: unknown; path: string }> = [{ v: doc, path: '' }]
+    while (queue.length && !found) {
+      const cur = queue.shift()!
+      if (cur.v && typeof cur.v === 'object' && !Array.isArray(cur.v)) {
+        for (const [k, val] of Object.entries(cur.v as Record<string, unknown>)) {
+          if (isRowList(val)) { found = { rows: val as Record<string, unknown>[], path: cur.path ? `${cur.path}.${k}` : k }; break }
+          queue.push({ v: val, path: cur.path ? `${cur.path}.${k}` : k })
+        }
+      } else if (Array.isArray(cur.v)) {
+        queue.push(...cur.v.slice(0, 20).map(x => ({ v: x, path: cur.path })))
+      }
+    }
+  }
+  if (!found) {
+    toast.error('未能在样例中找到"对象数组"（形如 [{...},{...}]）——请调整样例或手动填写数据路径')
+    return
+  }
+  const fields = Array.from(new Set(found.rows.flatMap(r => Object.keys(r))))
+  hookParsed.value = { fields, rows: found.rows.length, path: found.path }
+  hookForm.value.path = found.path
+  if (!fields.includes(hookForm.value.fromField)) hookForm.value.fromField = fields[0] ?? ''
+  if (!fields.includes(hookForm.value.toField)) hookForm.value.toField = fields[1] ?? fields[0] ?? ''
+  if (fields.includes('type')) hookForm.value.typeField = 'type'
+  toast.success(`解析成功：识别到 ${found.rows.length} 行数据、${fields.length} 个字段`)
+}
+
+async function aiMapping(): Promise<void> {
+  if (!hookSample.value.trim()) {
+    toast.error('请先粘贴或上传上游数据样例')
+    return
+  }
+  hookAiLoading.value = true
+  try {
+    let sample: unknown = hookSample.value
+    try { sample = JSON.parse(hookSample.value) } catch { /* 保留文本交给后端判 */ }
+    const r = await suggestWebhookMappingAi(sample)
+    const s = r.data
+    hookParsed.value = { fields: s.fields ?? [], rows: s.rows ?? 0, path: s.path ?? '' }
+    hookForm.value.path = s.path ?? ''
+    hookForm.value.fromField = s.from_field ?? ''
+    hookForm.value.toField = s.to_field ?? ''
+    hookForm.value.typeField = s.type_field ?? ''
+    hookForm.value.type = s.type || 'DEPENDS_ON'
+    hookForm.value.assetType = s.asset_type || 'Service'
+    toast.success(`AI 已识别映射（置信度 ${s.confidence ?? 'low'}）${s.notes ? '：' + s.notes : ''}——请核对后创建/保存`)
+  } catch (e) {
+    toast.error(`AI 识别失败：${message(e, '请改用下拉框手动选择字段')}`)
+  } finally {
+    hookAiLoading.value = false
+  }
+}
+
+function readHookFile(ev: Event): void {
+  const file = (ev.target as HTMLInputElement).files?.[0]
+  if (!file) return
+  const reader = new FileReader()
+  reader.onload = () => { hookSample.value = String(reader.result ?? '') }
+  reader.readAsText(file)
+}
+
+async function loadHooks(): Promise<void> {
+  try {
+    const r = await fetchGraphWebhooks()
+    hookList.value = ((r.data ?? []) as unknown as Array<Record<string, unknown>>).map(x => ({
+      webhookSourceId: Number(x.webhookSourceId),
+      name: String(x.name ?? ''),
+      code: String(x.code ?? ''),
+      publish: Boolean(x.publish),
+      status: String(x.status ?? ''),
+      mappingReady: Boolean((x.mapping as Record<string, unknown> | undefined)?.from_field),
+      hasSample: Boolean(x.lastPayload || x.last_payload),
+    }))
+  } catch (e) {
+    toast.error(`推送配置加载失败：${message(e, '操作失败')}`)
+  }
+}
+
+async function createHook(): Promise<void> {
+  if (!hookForm.value.name || !hookForm.value.code) {
+    toast.error('配置名称和标识为必填')
+    return
+  }
+  const mapping: Record<string, unknown> = hookParsed.value
+    ? {
+        path: hookForm.value.path || undefined,
+        from_field: hookForm.value.fromField,
+        to_field: hookForm.value.toField,
+        type_field: hookForm.value.typeField || undefined,
+        type: hookForm.value.type,
+        asset_type: hookForm.value.assetType,
+      }
+    : {}
+  hookCreating.value = true
+  try {
+    const r = await createGraphWebhook({
+      name: hookForm.value.name,
+      code: hookForm.value.code,
+      publish: hookForm.value.publish,
+      mapping,
+    })
+    hookCreated.value = {
+      token: r.data.token,
+      url: `${location.origin}/api/v1/ingest/graph/${r.data.code}`,
+    }
+    await loadHooks()
+  } catch (e) {
+    toast.error(`创建失败：${message(e, '操作失败')}`)
+  } finally {
+    hookCreating.value = false
+  }
+}
+
+const hookEditingId = ref<number | null>(null)
+const hookEditingName = ref('')
+
+async function loadLastPayload(id: number): Promise<void> {
+  try {
+    const r = await fetchGraphWebhookLastPayload(id)
+    const payload = r.data
+    if (!payload) {
+      toast.error('还没有收到过推送——等上游推送一次后再配置映射')
+      return
+    }
+    hookSample.value = JSON.stringify(payload, null, 2)
+    hookEditingId.value = id
+    hookEditingName.value = hookList.value.find(x => x.webhookSourceId === id)?.name ?? ''
+    parseSampleJson()
+  } catch (e) {
+    toast.error(`读取最近推送失败：${message(e, '操作失败')}`)
+  }
+}
+
+async function saveMapping(): Promise<void> {
+  if (!hookEditingId.value || !hookParsed.value) return
+  if (!hookForm.value.fromField || !hookForm.value.toField) {
+    toast.error('请选择起点和终点字段')
+    return
+  }
+  try {
+    await updateGraphWebhookMapping(hookEditingId.value, {
+      path: hookForm.value.path || undefined,
+      from_field: hookForm.value.fromField,
+      to_field: hookForm.value.toField,
+      type_field: hookForm.value.typeField || undefined,
+      type: hookForm.value.type,
+      asset_type: hookForm.value.assetType,
+    })
+    toast.success('映射已保存，之后推送将自动构建发布')
+    hookEditingId.value = null
+    await loadHooks()
+  } catch (e) {
+    toast.error(`保存失败：${message(e, '操作失败')}`)
+  }
+}
+
+async function removeHook(id: number): Promise<void> {
+  if (!(await ask(`删除该推送配置？删除后其令牌立即失效。`, '', '删除推送配置', true))) return
+  try {
+    await deleteGraphWebhook(id)
+    toast.success('已删除')
+    await loadHooks()
+  } catch (e) {
+    toast.error(`删除失败：${message(e, '操作失败')}`)
+  }
+}
+
+function openHookDrawer(): void {
+  hookOpen.value = true
+  void loadHooks()
+}
+
 
 const YAML_TMPL = `assets:
   - asset_type: BusinessSystem
@@ -234,7 +448,7 @@ async function previewSaved(row: GraphRelationSourceDto): Promise<void> {
 }
 
 async function buildSaved(row: GraphRelationSourceDto): Promise<void> {
-  if (!window.confirm(`按「${row.name}」构建并发布为活动图谱？旧版本会保留，可回切。`)) return
+  if (!(await ask(`按「${row.name}」构建并发布为活动图谱？`, '旧版本会保留，可回切。', '构建并发布'))) return
   sourceBusy.value = row.relationSourceId
   sourcesError.value = ''
   try {
@@ -255,7 +469,7 @@ async function buildSaved(row: GraphRelationSourceDto): Promise<void> {
 }
 
 async function removeSource(row: GraphRelationSourceDto): Promise<void> {
-  if (!window.confirm(`删除关系接入「${row.name}」？只删配置，已发布的图谱不受影响。`)) return
+  if (!(await ask(`删除关系接入「${row.name}」？`, '只删配置，已发布的图谱不受影响。', '删除配置', true))) return
   sourceBusy.value = row.relationSourceId
   try {
     await deleteRelationSource(row.relationSourceId)
@@ -291,7 +505,7 @@ async function publish(row: GraphBuildDto): Promise<void> {
 }
 
 async function abort(row: GraphBuildDto): Promise<void> {
-  if (!window.confirm(`确认中止构建 ${row.bizNo ?? row.buildId}？将清理该批次。`)) return
+  if (!(await ask(`中止构建 ${row.bizNo ?? row.buildId}？`, '将清理该批次。', '中止构建', true))) return
   actingId.value = row.buildId
   try {
     await abortGraphBuild(row.buildId, row.revision)
@@ -411,6 +625,7 @@ const currentStep = computed(() => {
     @update:page="loadBuilds"
   >
     <template #actions>
+      <BaseButton @click="openHookDrawer">推送接入</BaseButton>
       <BaseButton v-if="activeTab === 'sources'" type="primary" @click="openSourceCreate">
         新建关系接入
       </BaseButton>
@@ -716,10 +931,113 @@ const currentStep = computed(() => {
       @done="onSourceDone"
     />
     </div>
-  </ListPageTemplate>
+    <BaseDrawer v-model:open="hookOpen" title="推送接入（webhook）" :width="640">
+    <p class="hook-hint">不知道上游会推什么格式？没关系——<b>先创建配置，把地址和令牌发给上游</b>。等上游推送一次后，回来点「用最近推送配置映射」——平台会拉出他们实际推的数据，可点「AI 智能识别」自动配好字段，也可手动下拉选择。如果已经拿到样例 JSON，也可以直接粘贴解析。</p>
+
+    <label class="hook-field">
+      <span>上游数据样例（可选——已有样例就粘贴解析；没有可跳过，先创建配置）</span>
+      <textarea v-model="hookSample" rows="7" class="hook-sample" placeholder='把上游给你的 JSON 原样粘进来，例如：&#10;{"data": {"list": [{"app": "订单系统", "depends": "支付服务"}]}}' />
+    </label>
+    <div class="hook-sample-actions">
+      <input type="file" accept=".json,.txt" @change="readHookFile" />
+      <div class="row-actions">
+        <BaseButton type="primary" :loading="hookAiLoading" @click="aiMapping">AI 智能识别</BaseButton>
+        <BaseButton @click="parseSampleJson">手动解析</BaseButton>
+      </div>
+    </div>
+    <p v-if="hookParsed" class="hook-ok">✓ 解析成功：识别到 {{ hookParsed.rows }} 行数据、字段：{{ hookParsed.fields.join('、') }}</p>
+
+    <template v-if="hookParsed">
+      <label class="hook-field">
+        <span>第二步 · 选字段：哪一列是"起点"（发起方）</span>
+        <select v-model="hookForm.fromField">
+          <option v-for="f in hookParsed.fields" :key="'f' + f" :value="f">{{ f }}</option>
+        </select>
+      </label>
+      <label class="hook-field">
+        <span>哪一列是"终点"（被依赖方）</span>
+        <select v-model="hookForm.toField">
+          <option v-for="f in hookParsed.fields" :key="'t' + f" :value="f">{{ f }}</option>
+        </select>
+      </label>
+      <label class="hook-field">
+        <span>哪一列表示关系类型（没有就选"不使用"）</span>
+        <select v-model="hookForm.typeField">
+          <option value="">不使用（统一按默认类型）</option>
+          <option v-for="f in hookParsed.fields" :key="'tf' + f" :value="f">{{ f }}</option>
+        </select>
+      </label>
+      <div class="hook-two">
+        <label class="hook-field">
+          <span>默认关系类型</span>
+          <select v-model="hookForm.type">
+            <option>DEPENDS_ON</option><option>CALLS</option><option>DEPLOYED_ON</option>
+            <option>CONTAINS</option><option>CONNECTS_TO</option>
+          </select>
+        </label>
+        <label class="hook-field">
+          <span>对象类型</span>
+          <select v-model="hookForm.assetType">
+            <option>Service</option><option>Application</option><option>BusinessSystem</option>
+            <option>Host</option><option>DatabaseInstance</option><option>Middleware</option>
+          </select>
+        </label>
+      </div>
+      <label class="check"><input v-model="hookForm.publish" type="checkbox" />推送后自动发布（不勾则生成草稿，由你在平台人工确认）</label>
+    </template>
+
+    <div class="hook-sep" />
+    <div class="hook-form">
+      <label class="hook-field"><span>第三步 · 配置名称</span><input v-model="hookForm.name" placeholder="如：CMDB配置同步" /></label>
+      <label class="hook-field"><span>推送标识（自动生成推送地址用）</span><input v-model="hookForm.code" placeholder="如：cmdb" /></label>
+      <label class="hook-field"><span>数据路径（解析时自动填入，一般不用改）</span><input v-model="hookForm.path" /></label>
+      <BaseButton v-if="hookEditingId" type="primary" @click="saveMapping">保存映射到「{{ hookEditingName }}」</BaseButton>
+    </div>
+    <div class="hook-list">
+      <div v-for="item in hookList" :key="item.webhookSourceId" class="hook-item">
+        <div class="hook-item-main">
+          <span><b>{{ item.name }}</b> <code>/api/v1/ingest/graph/{{ item.code }}</code></span>
+          <span class="hook-state" :class="{ pending: !item.mappingReady }">
+            {{ item.mappingReady ? '映射已配置' : '待配置映射' }}
+          </span>
+        </div>
+        <div class="row-actions">
+          <BaseButton v-if="!item.mappingReady" @click="loadLastPayload(item.webhookSourceId)">用最近推送配置映射</BaseButton>
+          <BaseButton v-else @click="loadLastPayload(item.webhookSourceId)">调整映射</BaseButton>
+          <BaseButton @click="removeHook(item.webhookSourceId)">删除</BaseButton>
+        </div>
+      </div>
+      <p v-if="!hookList.length" class="hint">还没有推送配置</p>
+    </div>
+    <template #footer>
+      <BaseButton @click="hookOpen = false">关闭</BaseButton>
+      <BaseButton type="primary" :loading="hookCreating" @click="createHook">创建配置</BaseButton>
+    </template>
+  </BaseDrawer>
+</ListPageTemplate>
 </template>
 
 <style scoped>
+.hook-item-main { display: flex; flex-direction: column; gap: 4px; }
+.hook-state { font-size: 12px; color: var(--ok); }
+.hook-state.pending { color: var(--sev); }
+
+.hook-field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 10px; }
+.hook-field span { font-size: 12.5px; color: var(--txt-2); }
+.hook-field input, .hook-field select, .hook-field textarea { height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--txt); font-size: 13px; }
+.hook-field textarea { height: auto; min-height: 110px; padding: 8px; font: 12px var(--font-mono); line-height: 1.5; resize: vertical; }
+.hook-sample-actions { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; }
+.hook-ok { margin-bottom: 10px; font-size: 12.5px; color: var(--ok); }
+.hook-two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.hook-sep { height: 1px; background: var(--line); margin: 14px 0; }
+
+.hook-hint { margin-bottom: 12px; font-size: 12.5px; color: var(--txt-3); }
+.hook-created { margin-bottom: 14px; padding: 10px; border: 1px solid var(--ok); border-radius: 8px; font-size: 12.5px; }
+.hook-line { margin-top: 6px; }
+.hook-line code { word-break: break-all; }
+.hook-form { display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; }
+.hook-item { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 12.5px; }
+
 .topo {
   display: flex;
   flex-direction: column;
@@ -771,7 +1089,7 @@ const currentStep = computed(() => {
   flex-wrap: wrap;
 }
 .tab {
-  height: 30px;
+  height: 32px;
   padding: 0 12px;
   border-radius: 6px;
   border: 1px solid var(--line);

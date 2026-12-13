@@ -9,6 +9,7 @@ import BaseTable, { type TableColumn } from '@/components/ui/BaseTable.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseDrawer from '@/components/ui/BaseDrawer.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
+import { fetchUsers } from '@/api/endpoints'
 import ErrorState from '@/components/ui/ErrorState.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import {
@@ -25,7 +26,24 @@ const page = ref(1)
 const pageSize = 10
 const loading = ref(false)
 const error = ref('')
-const filters = reactive({ keyword: '' })
+const filters = reactive({ keyword: '', userId: '' })
+
+const userOptions = ref<{ id: number; username: string }[]>([])
+
+async function loadUsers(): Promise<void> {
+  try {
+    const r = await fetchUsers({ page: 1, pageSize: 200 })
+    userOptions.value = (r.items ?? [])
+      .map((u) => ({ id: Number(u.userId ?? 0), username: String(u.username ?? '') }))
+      .filter((u) => u.username)
+  } catch {
+    /* 拉取失败时下拉只有「全部用户」 */
+  }
+}
+
+onMounted(() => {
+  void loadUsers()
+})
 
 function message(e: unknown, fallback: string): string {
   return e instanceof Error ? e.message : fallback
@@ -62,6 +80,7 @@ async function load(): Promise<void> {
       page: page.value,
       pageSize,
       keyword: filters.keyword.trim() || undefined,
+      userId: filters.userId ? Number(filters.userId) : undefined,
     })
     rows.value = r.items
     total.value = r.total
@@ -79,6 +98,7 @@ function search(): void {
 }
 function reset(): void {
   filters.keyword = ''
+  filters.userId = ''
   search()
 }
 function goto(next: number): void {
@@ -151,7 +171,6 @@ const policySource = computed(() => {
   <div class="page">
     <header class="page-head">
       <div>
-        <p class="page-kicker">系统配置 · 审计留存</p>
         <h1 class="page-title">历史会话</h1>
       </div>
       <div class="head-actions">
@@ -161,6 +180,13 @@ const policySource = computed(() => {
     </header>
 
     <section class="filters">
+      <label class="select-field">
+        <span>用户</span>
+        <select v-model="filters.userId" @change="search">
+          <option value="">全部用户</option>
+          <option v-for="u in userOptions" :key="u.id" :value="String(u.id)">{{ u.username }}</option>
+        </select>
+      </label>
       <BaseInput
         v-model="filters.keyword"
         label="关键词"
@@ -282,6 +308,10 @@ const policySource = computed(() => {
   padding: 0 0 10px;
   border-bottom: 1px solid var(--border-subtle);
 }
+.select-field { display: flex; flex-direction: column; gap: 6px; }
+.select-field span { font-size: 12.5px; color: var(--txt-3); }
+.select-field select { height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--txt); font-size: 13px; }
+
 .filters :deep(.ui-field) { width: 280px; }
 .actions { display: flex; gap: 8px; }
 .mono { font-family: var(--font-mono); font-size: 11px; color: var(--txt-2); }

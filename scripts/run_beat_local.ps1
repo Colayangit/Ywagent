@@ -11,15 +11,8 @@ param([switch]$Pause)
 
 $ErrorActionPreference = "Continue"
 Set-Location (Split-Path -Parent $PSScriptRoot)
+. (Join-Path $PSScriptRoot "load_dotenv.ps1")
 
-if (-not $env:OPS_DB_DSN) {
-    $env:OPS_DB_DSN = "kingbase+psycopg2://ywops:ywops-kingbase-2026@192.168.27.129:54321/yw_agent"
-}
-if (-not $env:OPS_REDIS_URL) { $env:OPS_REDIS_URL = "redis://192.168.27.129:16379/0" }
-if (-not $env:OPS_MINIO_ENDPOINT) { $env:OPS_MINIO_ENDPOINT = "http://192.168.27.129:19000" }
-if (-not $env:OPS_MINIO_ACCESS_KEY) { $env:OPS_MINIO_ACCESS_KEY = "ywops" }
-if (-not $env:OPS_MINIO_SECRET_KEY) { $env:OPS_MINIO_SECRET_KEY = "ywops-minio-2026" }
-if (-not $env:OPS_MILVUS_URI) { $env:OPS_MILVUS_URI = "http://192.168.27.129:19530" }
 if (-not $env:OPS_NEO4J_URI) { $env:OPS_NEO4J_URI = "bolt://192.168.27.129:17687" }
 if (-not $env:OPS_NEO4J_PASSWORD) { $env:OPS_NEO4J_PASSWORD = "ywops-neo4j-2026" }
 if (-not $env:PYTHONWARNINGS) { $env:PYTHONWARNINGS = "ignore" }

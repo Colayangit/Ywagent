@@ -44,6 +44,15 @@ const userMenuOpen = ref(false)
 const userChip = ref<HTMLElement | null>(null)
 const userPop = ref<HTMLElement | null>(null)
 
+const THEME_KEY = 'ywagent.theme'
+const isLight = ref(document.body.classList.contains('ui-light'))
+
+function toggleTheme(): void {
+  isLight.value = !isLight.value
+  document.body.classList.toggle('ui-light', isLight.value)
+  localStorage.setItem(THEME_KEY, isLight.value ? 'light' : 'dark')
+}
+
 const STORE_KEY = 'ywagent.nav.zone'
 
 /* 工作空间只放“新建对话”；历史会话作为留存日志放进管理中心（系统管理）。 */
@@ -71,7 +80,6 @@ const dataItems: NavItem[] = [
 const businessItems: NavItem[] = [
   { label: '规则构建', to: '/rules', icon: 'git', routes: ['rules'] },
   { label: '图谱构建', to: '/topology', icon: 'topo', routes: ['topology'] },
-  { label: '服务授权', to: '/service-authorization', icon: 'shield', routes: ['service-authorization'] },
 ]
 const systemItems: NavItem[] = [
   { label: '用户管理', to: '/system-admin/users', icon: 'users', routes: ['system-admin-users'] },
@@ -93,7 +101,7 @@ const zone = ref<Zone>(isWorkspaceRoute.value ? 'workspace' : 'manage')
 
 const allowedRoutes = ref<Set<string> | null>(null)
 function visible(items: NavItem[]): NavItem[] {
-  if (!allowedRoutes.value) return items
+  if (!allowedRoutes.value) return []
   const allow = allowedRoutes.value
   return items.filter((item) => allow.has(item.to))
 }
@@ -131,6 +139,7 @@ function syncThumb(instant = false) {
 }
 
 function setZone(next: Zone) {
+  if (next === 'manage' && !visible(manageItems).length) return
   if (zone.value !== next) {
     zone.value = next
     localStorage.setItem(STORE_KEY, next)
@@ -224,7 +233,7 @@ const conversations = ref<ConversationSummaryDto[]>([])
 const convLoading = ref(false)
 const convError = ref('')
 const convTotal = ref(0)
-const CONV_PAGE_SIZE = 30
+const CONV_PAGE_SIZE = 10
 let convEpoch = 0
 
 async function loadConversations(reset = true) {
@@ -437,15 +446,19 @@ onBeforeUnmount(() => {
         </nav>
 
         <div class="rail-foot">
-          <button type="button" class="zone-toggle" @click="setZone(zone === 'workspace' ? 'manage' : 'workspace')">
+          <button v-if="zone === 'manage' || visible(manageItems).length" type="button" class="zone-toggle" @click="setZone(zone === 'workspace' ? 'manage' : 'workspace')">
             <AppIcon :name="zone === 'workspace' ? 'dashboard' : 'plus'" :size="16" />
             <span>{{ zone === 'workspace' ? '管理中心' : '返回对话' }}</span>
+          </button>
+          <button type="button" class="zone-toggle theme-toggle" @click="toggleTheme">
+            <AppIcon :name="isLight ? 'brain' : 'activity'" :size="15" />
+            <span>{{ isLight ? '深色主题' : '浅色主题' }}</span>
           </button>
           <div class="rail-user">
             <span class="avatar">{{ (auth.me?.displayName || auth.me?.username || '管').slice(0, 1) }}</span>
             <span class="meta">
               <span class="nm">{{ auth.me?.displayName || auth.me?.username || '管理员' }}</span>
-              <span class="rl">{{ (auth.me?.roles || ['ADMIN']).join(' · ') }}</span>
+              <span class="rl" :title="auth.me?.roles.join(' · ')">{{ auth.me?.roles.join(' · ') || '未分配角色' }}</span>
             </span>
           </div>
         </div>
@@ -499,7 +512,7 @@ onBeforeUnmount(() => {
             <div style="font-weight: 660; font-size: 13px">{{ auth.me?.displayName || '管理员' }}</div>
             <div style="font-size: 11.5px; color: var(--txt-3)">@{{ auth.me?.username || 'admin' }}</div>
           </div>
-          <button class="menu-item" role="menuitem" @click="setZone('manage'); closeUserMenu()">
+          <button v-if="visible(manageItems).length" class="menu-item" role="menuitem" @click="setZone('manage'); closeUserMenu()">
             <AppIcon name="sliders" :size="15" />管理中心
           </button>
           <button class="menu-item" role="menuitem" @click="openPalette(); closeUserMenu()">

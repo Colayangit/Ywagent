@@ -174,7 +174,7 @@ def _resolve_request_identity(request: Request) -> AuthContext:
     if token.startswith(API_KEY_PREFIX):
         return _resolve_api_key(token)
     claims = decode_token(token)
-    return resolve_from_claims(claims)
+    return resolve_from_claims(claims, use_cache=False)
 
 
 def _resolve_api_key(api_key: str) -> AuthContext:
@@ -203,7 +203,7 @@ def _audit_denied(ctx: AuthContext | None, code: str, path: str) -> None:
         pass
 
 
-def require_permission(perm: str):
+def require_permission(perm: str, *alternatives: str):
     """权限依赖（M0-ID-04）：解析请求身份 → 校验权限码 → 缺失 AUTH-1403 + 拒绝审计。
 
     用法：`user: AuthContext = Depends(require_permission("knowledge:read"))`。
@@ -211,7 +211,7 @@ def require_permission(perm: str):
 
     def _dep(request: Request) -> AuthContext:
         user = _resolve_request_identity(request)
-        if perm not in user.permission_codes:
+        if user.permission_codes.isdisjoint((perm, *alternatives)):
             _audit_denied(user, "AUTH-1403", str(request.url.path))
             raise ApiError("AUTH-1403", details={
                 "required": perm,

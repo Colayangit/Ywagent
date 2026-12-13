@@ -386,6 +386,7 @@ def get_document_clean_config(
     def _run() -> dict:
         from backend.shared.persistence.base import current_session
 
+        _svc().require_document_access(current_session(), user.user_id, doc_version_id)
         return _svc().get_clean_config(current_session(), doc_version_id)
 
     return {"data": _run()}
@@ -402,6 +403,7 @@ def get_document_clean_result(
     def _run() -> dict:
         from backend.shared.persistence.base import current_session
 
+        _svc().require_document_access(current_session(), user.user_id, doc_version_id)
         return _svc().get_clean_result(current_session(), doc_version_id)
 
     return {"data": _run()}
@@ -502,6 +504,7 @@ def list_document_chunks(
     def _run() -> dict:
         from backend.shared.persistence.base import current_session
 
+        _svc().require_document_access(current_session(), user.user_id, doc_version_id)
         return _svc().list_chunks(
             current_session(), doc_version_id,
             page=page, page_size=page_size, keyword=keyword, grouped=grouped)
@@ -545,6 +548,7 @@ def get_document_chunk_config(
     def _run() -> dict:
         from backend.shared.persistence.base import current_session
 
+        _svc().require_document_access(current_session(), user.user_id, doc_version_id)
         return _svc().get_chunk_config(current_session(), doc_version_id)
 
     return {"data": _run()}
@@ -576,7 +580,7 @@ def list_documents(
     knowledge_set_id: int | None = Query(default=None, ge=1),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=200),
-    user: AuthContext = Depends(require_permission("knowledge:manage")),
+    user: AuthContext = Depends(require_permission("knowledge:manage", "knowledge:read")),
 ) -> dict:
     """文档列表 + 管道状态（可按知识库过滤，返回所属知识库 id 列表）。"""
 
@@ -586,7 +590,8 @@ def list_documents(
 
         return _svc().list_documents(
             current_session(), status=status, page=page, page_size=page_size,
-            knowledge_set_id=knowledge_set_id)
+            knowledge_set_id=knowledge_set_id,
+            reader_id=None if "knowledge:manage" in user.permission_codes else user.user_id)
 
     data = _run()
     return {"data": data["items"], "page": data["page"],
@@ -863,7 +868,7 @@ def list_knowledge_sets(
     status: str | None = Query(default="ACTIVE", max_length=16),
     include_disabled: bool = Query(default=False),
     keyword: str | None = Query(default=None, max_length=128),
-    user: AuthContext = Depends(require_permission("knowledge:manage")),
+    user: AuthContext = Depends(require_permission("knowledge:manage", "knowledge:read")),
 ) -> dict:
     """知识集列表（附成员数/文档数与引用数；默认只返回 ACTIVE）。"""
 
@@ -873,7 +878,7 @@ def list_knowledge_sets(
 
         return _svc().list_knowledge_sets(
             current_session(), status=status, include_disabled=include_disabled,
-            keyword=keyword)
+            keyword=keyword, reader_id=None if "knowledge:manage" in user.permission_codes else user.user_id)
 
     return {"data": _run()}
 
@@ -900,7 +905,6 @@ def create_knowledge_set(
         return _svc().create_knowledge_set(
             current_session(), name=body.name,
             retriever_config=body.retriever_config, created_by=_operator(user),
-            owner_user_id=getattr(user, "user_id", None),
             category_id=body.category_id)
 
     return {"data": _run()}

@@ -5,7 +5,7 @@ agent 只经 shared/contracts 调用；本文件是组合根绑定进 `contract_
 - 身份：只接收 run_token，经 AuthorizationService 权威解析 AuthContext（deny-only）；
   契约方法自行校验函数权限（incident:read / diagnosis:read / ticket:read）。
 - 数据范围（AC-02 数据维度）：用户存在显式 ASSET resource_grant 时，按事件关联
-  发作的 asset_id 裁剪；无显式授权（或通配授权）时不额外裁剪，由函数权限把关。
+  发作的 asset_id 裁剪；仅显式通配可查看未绑定资产的事件。
 - 只读：不写业务表、不触发状态机；证据与事实卡复用 DiagnosisService 的既有读面。
 - 业务逻辑唯一实现在 core Service；本文件只做鉴权 + 查询编排 + DTO 投影。
 """
@@ -38,7 +38,7 @@ class IncidentContractAdapter:
 
     @staticmethod
     def _asset_scope(session: Any, user_id: int) -> list[int] | None:
-        """显式 ASSET 授权集合；无显式授权/通配 → None（不额外裁剪）。"""
+        """显式 ASSET 授权集合；无授权返回空列表，仅通配返回 None。"""
         return AuthorizationService.explicit_resource_scope(session, user_id, "ASSET")
 
     @staticmethod
@@ -83,7 +83,11 @@ class IncidentContractAdapter:
         if scope is None:
             return
         assets = set(cls._incident_asset_ids(session, incident_id))
-        if assets and not assets.intersection(scope):
+        if not assets or not assets.issubset(scope) or session.scalar(text(
+            "SELECT 1 FROM public.incident_alert ia LEFT JOIN public.alert_episode ae "
+            "ON ae.episode_id = ia.alert_episode_id WHERE ia.incident_id = :iid "
+            "AND ae.asset_id IS NULL LIMIT 1"
+        ), {"iid": incident_id}):
             raise ApiError("AUTH-1403", details={"reason": "asset_scope",
                                                  "incident_id": incident_id})
 
@@ -135,7 +139,13 @@ class IncidentContractAdapter:
         scope = self._asset_scope(session, user_id)
         if scope is not None:
             if not scope:
-                return {"total": 0, "incidents": []}
+                raise ApiError("AUTH-1403", details={"reason": "asset_scope"})
+            cond.append(
+                "NOT EXISTS (SELECT 1 FROM public.incident_alert ia3 "
+                "LEFT JOIN public.alert_episode ae3 ON ae3.episode_id = ia3.alert_episode_id "
+                "WHERE ia3.incident_id = i.incident_id AND (ae3.asset_id IS NULL OR ae3.asset_id NOT IN ("
+                + ",".join(str(int(a)) for a in scope) + ")))"
+            )
             cond.append(
                 "EXISTS (SELECT 1 FROM public.incident_alert ia2 "
                 "JOIN public.alert_episode ae2 ON ae2.episode_id = ia2.alert_episode_id "

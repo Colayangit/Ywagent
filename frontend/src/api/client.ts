@@ -74,6 +74,16 @@ export function deserialize<T>(data: unknown): T {
 /* ---------- token 存取（auth store 与 SSE 复用） ---------- */
 export const TOKEN_KEY = 'ops_token'
 
+/** 滑动续期：响应头带新访问令牌时静默替换本地（12h 会话窗口内不会被打断） */
+export function renewFromResponse(res: Response): void {
+  try {
+    const renewed = res.headers.get('X-Access-Token')
+    if (renewed) setToken(renewed)
+  } catch {
+    /* 忽略 */
+  }
+}
+
 export function getToken(): string | null {
   try {
     return localStorage.getItem(TOKEN_KEY)
@@ -130,6 +140,7 @@ export async function requestForm<T>(path: string, form: FormData): Promise<T> {
     },
     body: form,
   })
+  renewFromResponse(res)
   if (!res.ok) {
     let envelope: ApiError = {
       code: `COMMON-0${res.status === 404 ? '404' : '500'}`,
@@ -168,6 +179,7 @@ export async function downloadFile(path: string, fallbackName = 'attachment'): P
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
   })
+  renewFromResponse(res)
   if (!res.ok) {
     let envelope: ApiError = {
       code: `COMMON-0${res.status === 404 ? '404' : '500'}`,
@@ -227,6 +239,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     signal: options.signal,
   })
 
+  renewFromResponse(res)
   if (!res.ok) {
     let envelope: ApiError = {
       code: `COMMON-0${res.status === 404 ? '404' : '500'}`,

@@ -9,12 +9,14 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 import { useToastStore } from '@/stores/toast'
 import AgentSidebar, { type AgentNavSection } from '@/components/agent-config/AgentSidebar.vue'
+import PromptSection from '@/components/agent-config/PromptSection.vue'
 import PolicySection from '@/components/agent-config/PolicySection.vue'
 import OverviewPanel from '@/components/agent-config/OverviewPanel.vue'
 import BaseCheckList from '@/components/ui/BaseCheckList.vue'
 import BaseTable, { type TableColumn } from '@/components/ui/BaseTable.vue'
 import BaseSwitch from '@/components/ui/BaseSwitch.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
+import { useActionConfirm } from '@/composables/useActionConfirm'
 import BaseDrawer from '@/components/ui/BaseDrawer.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import StatusTag from '@/components/ui/StatusTag.vue'
@@ -31,6 +33,8 @@ import {
 import {
   createToolSet,
   deleteAssistantConfig,
+  disableAssistantConfig,
+  enableAssistantConfig,
   fetchAssistantActive,
   fetchAssistantConfigs,
   fetchAssistantReleases,
@@ -67,6 +71,8 @@ const loading = ref(false)
 const error = ref('')
 
 const tab = ref<'agents' | 'toolsets' | 'prefs'>('agents')
+
+const mainPane = ref<HTMLElement>()
 const section = ref('basic')
 const selectedId = ref<number | null>(null)
 const overviewOpen = ref(false)
@@ -74,19 +80,20 @@ const overviewOpen = ref(false)
 const mode = ref<'list' | 'detail'>('list')
 const agentFilter = ref('')
 const deletingId = ref<number | null>(null)
+const togglingStatusId = ref<number | null>(null)
 
 const SECTIONS: AgentNavSection[] = [
-  { key: 'basic', label: '基础配置', icon: 'basic' },
+  { key: 'basic', label: '基础配置', icon: 'basic', group: '智能体' },
+  { key: 'prompts', label: '提示词', icon: 'prompts' },
+  { key: 'routes', label: '模型路由', icon: 'routes' },
   { key: 'policy', label: '对话策略', icon: 'policy' },
-  { key: 'rules', label: '规则集', icon: 'rules' },
+  { key: 'rules', label: '规则集', icon: 'rules', group: '关联资源' },
   { key: 'tools', label: '工具集', icon: 'tools' },
   { key: 'knowledge', label: '知识集', icon: 'knowledge' },
-  { key: 'releases', label: '版本记录', icon: 'releases' },
+  { key: 'releases', label: '版本记录', icon: 'releases', group: '发布管理' },
 ]
 
-const sectionLabel = computed(
-  () => SECTIONS.find((item) => item.key === section.value)?.label ?? '基础配置',
-)
+const editing = computed(() => tab.value === 'agents' && mode.value === 'detail')
 
 function message(e: unknown, fallback: string): string {
   return e instanceof Error ? e.message : fallback
@@ -154,7 +161,8 @@ interface ConfigDraft {
   ksIds: number[]
   ruleSetId: string
   toolSetId: string
-  promptRef: string
+  templateRef: string
+  promptOverrides: Record<string, string>
   policy: Record<string, boolean | number>
 }
 
@@ -165,7 +173,8 @@ const draft = reactive<ConfigDraft>({
   ksIds: [],
   ruleSetId: '',
   toolSetId: '',
-  promptRef: '',
+  templateRef: '',
+  promptOverrides: {},
   policy: {},
 })
 const isNew = ref(false)
@@ -203,7 +212,7 @@ function cardKnowledgeCount(row: AssistantConfigDto): number {
 }
 
 function canDelete(row: AssistantConfigDto): boolean {
-  return row.status === 'DRAFT'
+  return row.status === 'DRAFT' || row.status === 'DISABLED'
 }
 
 const activeToolSets = computed(() => toolSets.value.filter((t) => t.status === 'ACTIVE'))
@@ -386,6 +395,11 @@ function currentPolicy(): ConversationPolicyDto | null {
 }
 
 /* ---------- 脏检查 ---------- */
+const customPrompts = computed(() => Object.fromEntries(
+  Object.entries(draft.promptOverrides).filter(([, text]) => text.trim()).sort(([a], [b]) => a.localeCompare(b)),
+))
+const promptsAvailable = computed(() => isNew.value || selected.value?.prompt_overrides !== undefined)
+
 function serializeDraft(): string {
   const routes = advancedJson.value
     ? draft.routesText
@@ -402,13 +416,14 @@ function serializeDraft(): string {
   )
   return JSON.stringify({
     name: draft.name,
+    templateRef: draft.templateRef,
+    prompts: customPrompts.value,
     routes,
     tools,
     policy,
     ks: [...draft.ksIds].sort((a, b) => a - b),
     rule: draft.ruleSetId,
     toolSet: draft.toolSetId,
-    prompt: draft.promptRef,
   })
 }
 
@@ -452,12 +467,13 @@ function loadDraft(row: AssistantConfigDto | null): void {
   const routes = row?.capability_routes ?? defaultRoutes()
   const tools = row?.tool_enabled ?? { 'knowledge.search': true }
   draft.name = row?.name ?? ''
+  draft.templateRef = row?.prompt_template_ref ?? ''
+  draft.promptOverrides = { ...row?.prompt_overrides }
   draft.routesText = JSON.stringify(routes, null, 2)
   draft.toolsText = JSON.stringify(tools, null, 2)
   draft.ksIds = [...(row?.knowledge_set_ids ?? [])]
   draft.ruleSetId = row?.rule_set_id == null ? '' : String(row.rule_set_id)
   draft.toolSetId = row?.tool_set_id == null ? '' : String(row.tool_set_id)
-  draft.promptRef = row?.prompt_template_ref ?? ''
   draft.policy = policyFrom(row)
   routeRows.value = Object.entries(routes).map(([capability, routeKey]) => ({
     capability,
@@ -472,21 +488,24 @@ function loadDraft(row: AssistantConfigDto | null): void {
   baseSnapshot.value = serializeDraft()
 }
 
-function confirmDiscard(): boolean {
-  if (!dirty.value) return true
-  return window.confirm('当前存在未保存修改，继续操作将丢弃这些修改。是否继续？')
+const ask = useActionConfirm()
+
+function confirmDiscard() {
+  return mode.value !== 'detail' || !dirty.value || ask(
+    '放弃未保存的修改？', '放弃后将丢失本次修改。', '放弃修改', true, '继续编辑',
+  )
 }
 
-function requestSelect(id: number): void {
+async function requestSelect(id: number): Promise<void> {
   if (id === selectedId.value) return
-  if (!confirmDiscard()) return
+  if (!(await confirmDiscard())) return
   const row = configs.value.find((item) => item.config_id === id)
   if (row) loadDraft(row)
 }
 
 /* 目录卡片 → 详情工作台 */
-function openConfig(id: number): void {
-  if (!confirmDiscard()) return
+async function openConfig(id: number): Promise<void> {
+  if (!(await confirmDiscard())) return
   const row = configs.value.find((item) => item.config_id === id)
   if (!row) return
   loadDraft(row)
@@ -495,8 +514,9 @@ function openConfig(id: number): void {
   mode.value = 'detail'
 }
 
-function backToList(): void {
-  if (!confirmDiscard()) return
+async function backToList(): Promise<void> {
+  if (!(await confirmDiscard())) return
+  clearDraft()
   mode.value = 'list'
   actionError.value = ''
 }
@@ -508,12 +528,14 @@ function clearDraft(): void {
   baseSnapshot.value = serializeDraft()
 }
 
-async function removeConfig(row: AssistantConfigDto): Promise<void> {
-  if (!canDelete(row)) {
-    toast.error(`「${row.name}」已发布，不能删除：发布快照不可变，删除后线上版本与历史版本会悬空。`)
+async function removeConfig(row: AssistantConfigDto): Promise<void> {  if (!canDelete(row)) {
+    toast.error(`「${row.name}」已上架，请先下架再删除。`)
     return
   }
-  if (!window.confirm(`删除智能体「${row.name}」？删除后不可恢复。`)) return
+  const detail = row.status === 'DISABLED'
+    ? '该智能体已下架，删除后其发布版本与历史快照一并清除，不可恢复。'
+    : '删除后不可恢复。'
+  if (!(await ask(`删除智能体「${row.name}」？`, detail, '删除智能体', true))) return
   deletingId.value = row.config_id
   try {
     await deleteAssistantConfig(row.config_id)
@@ -528,12 +550,45 @@ async function removeConfig(row: AssistantConfigDto): Promise<void> {
   }
 }
 
-function requestSection(key: string): void {
-  section.value = key
+/* 上架 / 下架：发布后的智能体可随时下架，保留发布版本，重新上架即恢复。 */
+async function toggleConfigStatus(row: AssistantConfigDto, next: boolean): Promise<void> {
+  if (togglingStatusId.value != null) return
+  if (!next && !(await ask(
+    `下架智能体「${row.name}」？`, '下架后，对话将停止使用该智能体的已发布配置；下架后可删除。你可以随时重新上架。', '下架智能体', true,
+  ))) return
+  togglingStatusId.value = row.config_id
+  try {
+    const out = next
+      ? await enableAssistantConfig(row.config_id)
+      : await disableAssistantConfig(row.config_id)
+    const index = configs.value.findIndex((item) => item.config_id === row.config_id)
+    if (index >= 0) {
+      configs.value[index] = {
+        ...configs.value[index],
+        status: out.status,
+        revision: out.revision,
+      }
+    }
+    toast.success(next ? `已上架「${row.name}」` : `已下架「${row.name}」`)
+  } catch (e) {
+    toast.error(message(e, `${next ? '上架' : '下架'}失败`))
+  } finally {
+    togglingStatusId.value = null
+  }
 }
 
-function startCreate(): void {
-  if (!confirmDiscard()) return
+async function removeSelected(): Promise<void> {
+  if (selected.value) await removeConfig(selected.value)
+}
+
+function requestSection(key: string): void {
+  overviewOpen.value = false
+  section.value = key
+  if (mainPane.value) mainPane.value.scrollTop = 0
+}
+
+async function startCreate(): Promise<void> {
+  if (!(await confirmDiscard())) return
   tab.value = 'agents'
   section.value = 'basic'
   overviewOpen.value = false
@@ -541,7 +596,8 @@ function startCreate(): void {
   mode.value = 'detail'
 }
 
-function cancelEdit(): void {
+async function cancelEdit(): Promise<void> {
+  if (!(await confirmDiscard())) return
   actionError.value = ''
   if (selected.value) {
     loadDraft(selected.value)
@@ -556,10 +612,7 @@ watch([section, selectedId], () => {
   if (section.value === 'releases' && selectedId.value != null) void loadReleases()
 })
 
-onBeforeRouteLeave(() => {
-  if (!dirty.value) return true
-  return window.confirm('存在未保存修改，离开页面将丢弃这些修改。是否离开？')
-})
+onBeforeRouteLeave(async () => Boolean(await confirmDiscard()))
 
 onMounted(async () => {
   schemaLoading.value = true
@@ -582,6 +635,11 @@ function optionalId(raw: string): number | null {
 
 async function saveDraft(): Promise<void> {
   actionError.value = ''
+  if (draft.templateRef.trim().length > 128) {
+    requestSection('basic')
+    actionError.value = '模板引用最多 128 个字符'
+    return
+  }
   if (!draft.name.trim()) {
     section.value = 'basic'
     actionError.value = '名称必填'
@@ -613,7 +671,8 @@ async function saveDraft(): Promise<void> {
       rule_set_id: optionalId(draft.ruleSetId),
       tool_set_id: optionalId(draft.toolSetId),
       tool_enabled: tools,
-      prompt_template_ref: draft.promptRef.trim() || null,
+      prompt_template_ref: draft.templateRef.trim() || null,
+      prompt_overrides: promptsAvailable.value ? customPrompts.value : undefined,
       conversation_policy: currentPolicy(),
       config_id: selected.value ? selected.value.config_id : null,
       expected_revision: selected.value ? selected.value.revision : null,
@@ -674,9 +733,6 @@ const publishChecklist = computed(() => {
       ? `${row.knowledge_set_ids.length} 个`
       : '未挂载（问答仅走指标/拓扑工具）',
   })
-  if (row.prompt_template_ref) {
-    items.push({ label: '提示词模板', ok: true, detail: row.prompt_template_ref })
-  }
   return items
 })
 
@@ -747,7 +803,7 @@ async function loadReleases(): Promise<void> {
 
 async function doRollback(row: ReleaseRowDto): Promise<void> {
   if (!selected.value) return
-  if (!window.confirm(`确认回滚到 v${row.version}？指针立即切换，历史不改写。`)) return
+  if (!(await ask(`回滚到 v${row.version}？`, '确认后该版本立即生效，历史版本保留。', '回滚版本'))) return
   rollingId.value = row.release_id
   try {
     const out = await rollbackAssistantConfig(selected.value.config_id, row.release_id)
@@ -865,9 +921,8 @@ async function toggleToolSet(row: ToolSetDto, nextStatus?: 'ACTIVE' | 'DISABLED'
 
 <template>
   <div class="agent-workspace">
-    <header class="aw-head">
+    <header v-if="!editing" class="aw-head">
       <div class="aw-head__title">
-        <p class="aw-crumb">业务配置 · 智能体</p>
         <h2 class="aw-title">智能体配置</h2>
       </div>
       <div class="aw-head__side">
@@ -878,7 +933,7 @@ async function toggleToolSet(row: ToolSetDto, nextStatus?: 'ACTIVE' | 'DISABLED'
       </div>
     </header>
 
-    <nav class="aw-tabs" role="tablist" aria-label="智能体配置分类">
+    <nav v-if="!editing" class="aw-tabs" role="tablist" aria-label="智能体配置分类">
       <button
         type="button"
         role="tab"
@@ -926,12 +981,18 @@ async function toggleToolSet(row: ToolSetDto, nextStatus?: 'ACTIVE' | 'DISABLED'
         </div>
         <p v-if="loading && !configs.length" class="aw-note" role="status">正在加载智能体…</p>
         <div v-else-if="filteredConfigs.length" class="aw-grid">
-          <article v-for="item in filteredConfigs" :key="item.config_id" class="aw-card">
+          <article
+            v-for="item in filteredConfigs"
+            :key="item.config_id"
+            class="aw-card"
+            :class="{ 'is-off': item.status === 'DISABLED' }"
+          >
             <button type="button" class="aw-card__main" @click="openConfig(item.config_id)">
               <span class="aw-card__orb" aria-hidden="true" />
               <strong>{{ item.name }}</strong>
               <span class="aw-card__meta">
                 <StatusTag
+                  v-if="item.status === 'DRAFT'"
                   :tone="tone(item.status)"
                   :text="labelOf(COMMON_STATUS_LABELS, item.status)"
                 />
@@ -939,17 +1000,27 @@ async function toggleToolSet(row: ToolSetDto, nextStatus?: 'ACTIVE' | 'DISABLED'
               </span>
               <small>知识集 {{ cardKnowledgeCount(item) }} 个 · {{ cardToolName(item) }}</small>
             </button>
+            <span v-if="item.status !== 'DRAFT'" class="aw-card__power">
+              <BaseSwitch
+                size="sm"
+                :model-value="item.status === 'PUBLISHED'"
+                :loading="togglingStatusId === item.config_id"
+                :label="`智能体 ${item.name} 上架状态`"
+                @change="(v: boolean) => toggleConfigStatus(item, v)"
+              />
+              <span>{{ item.status === 'PUBLISHED' ? '已上架' : '已下架' }}</span>
+            </span>
             <details class="aw-card__menu">
               <summary :aria-label="`${item.name}的更多操作`">•••</summary>
               <div class="aw-card__pop">
                 <button
                   type="button"
-                  :disabled="deletingId === item.config_id"
+                  :disabled="deletingId === item.config_id || !canDelete(item)"
                   @click="removeConfig(item)"
                 >
                   {{ deletingId === item.config_id ? '删除中…' : '删除智能体' }}
                 </button>
-                <p v-if="!canDelete(item)">已发布配置不可删除</p>
+                <p v-if="!canDelete(item)">请先下架再删除</p>
               </div>
             </details>
           </article>
@@ -961,9 +1032,22 @@ async function toggleToolSet(row: ToolSetDto, nextStatus?: 'ACTIVE' | 'DISABLED'
       </section>
 
       <template v-else>
-      <div class="aw-backbar">
-        <button type="button" class="aw-back" @click="backToList">← 智能体</button>
-      </div>
+      <header class="editor-bar">
+        <button type="button" class="aw-back" @click="backToList">← 返回列表</button>
+        <h2>{{ draft.name.trim() || (isNew ? '新建智能体' : '未命名') }}</h2>
+        <span class="aw-status" :class="`is-${statusTone}`" role="status" :title="statusText">{{ statusText }}</span>
+        <button class="aw-overview-toggle" type="button" @click="overviewOpen = true">配置概览</button>
+        <BaseButton :disabled="!canReset" @click="cancelEdit">取消修改</BaseButton>
+        <BaseButton :loading="saving" :disabled="publishing" @click="saveDraft">保存草稿</BaseButton>
+        <BaseButton
+          type="primary" :loading="publishing"
+          :disabled="!canPublish"
+          :title="canPublish ? '' : '先保存草稿，且确保没有未保存修改'"
+          @click="openPublish"
+        >
+          发布
+        </BaseButton>
+      </header>
 
       <div class="aw-compact">
         <div class="aw-compact__nav" role="tablist" aria-label="配置类别">
@@ -995,40 +1079,56 @@ async function toggleToolSet(row: ToolSetDto, nextStatus?: 'ACTIVE' | 'DISABLED'
           @retry="loadAll"
         />
 
-        <section class="aw-main" aria-live="polite">
+        <section ref="mainPane" class="aw-main" aria-live="polite">
           <div v-if="!selected && !isNew" class="aw-panel aw-empty">
             <EmptyState text="暂无智能体配置" />
             <BaseButton type="primary" @click="startCreate">新建配置</BaseButton>
           </div>
 
           <template v-else>
-            <header class="aw-main__head">
-              <div>
-                <h3>{{ isNew ? '新建配置' : (draft.name || '未命名') }}</h3>
-                <p>
-                  {{ sectionLabel }} ·
-                  {{ isNew ? '尚未保存' : `修订 ${selected?.revision ?? '—'}` }}
-                </p>
-              </div>
-              <button class="aw-overview-toggle" type="button" @click="overviewOpen = true">
-                配置概览
-              </button>
-            </header>
-
             <div v-show="section === 'basic'" class="aw-stack">
               <section class="aw-panel">
                 <h4>基础信息</h4>
                 <BaseInput v-model="draft.name" label="名称" placeholder="运维问答助手" />
-                <BaseInput
-                  v-model="draft.promptRef"
-                  label="提示词模板引用（选填）"
-                  placeholder="ops_qa:3"
-                />
-                <p class="aw-note">
-                  留空表示使用内置提示词；支持 name / name:version / prompt_id。
-                </p>
-              </section>
 
+                <div class="template-field">
+                  <BaseInput v-model="draft.templateRef" label="提示词模板引用（选填）" placeholder="例如 ops_qa:3" :error="draft.templateRef.trim().length > 128 ? '模板引用最多 128 个字符' : ''" />
+                  <p class="aw-note">支持模板名、名称:版本或模板 ID。留空使用内置模板。</p>
+                </div>
+              </section>
+              <button class="prompt-link" type="button" @click="requestSection('prompts')">
+                <span><strong>提示词</strong><small>设置对话、知识问答和报告的回答风格，以及决策与续步行为</small></span>
+                <span>{{ promptsAvailable ? Object.keys(customPrompts).length + ' / 5 自定义' : '未加载' }}　→</span>
+              </button>
+              <section v-if="selected && !isNew && (selected.status !== 'DRAFT' || canDelete(selected))" class="aw-panel lifecycle">
+                <h4>智能体管理</h4>
+                <span v-if="selected && selected.status !== 'DRAFT'" class="aw-power">
+                  <BaseSwitch
+                    size="sm"
+                    :model-value="selected.status === 'PUBLISHED'"
+                    :loading="togglingStatusId === selected.config_id"
+                    :label="`智能体 ${selected.name} 上架状态`"
+                    @change="(v: boolean) => selected && toggleConfigStatus(selected, v)"
+                  />
+                  <span>{{ selected.status === 'PUBLISHED' ? '已上架' : '已下架' }}</span>
+                </span>
+                <BaseButton
+                  v-if="selected && !isNew && canDelete(selected)"
+                  type="danger"
+                  :loading="deletingId === selected.config_id"
+                  @click="removeSelected"
+                >
+                  {{ deletingId === selected.config_id ? '删除中…' : '删除智能体' }}
+                </BaseButton>
+              </section>
+            </div>
+
+            <div v-show="section === 'prompts'" class="aw-stack">
+              <PromptSection v-if="promptsAvailable" :key="selectedId ?? 'new'" v-model="draft.promptOverrides" />
+              <p v-else class="aw-panel">当前接口未返回提示词，请更新并重启后端后刷新。保存其他设置会保留原提示词。</p>
+            </div>
+
+            <div v-show="section === 'routes'" class="aw-stack">
               <section class="aw-panel">
                 <header class="aw-panel__head">
                   <div>
@@ -1233,7 +1333,7 @@ async function toggleToolSet(row: ToolSetDto, nextStatus?: 'ACTIVE' | 'DISABLED'
         </section>
 
         <aside class="aw-overview">
-          <OverviewPanel
+          <OverviewPanel @section="requestSection"
             :status="selected?.status ?? (isNew ? 'DRAFT' : '')"
             :revision="selected?.revision ?? null"
             :knowledge-count="draft.ksIds.length"
@@ -1245,19 +1345,6 @@ async function toggleToolSet(row: ToolSetDto, nextStatus?: 'ACTIVE' | 'DISABLED'
         </aside>
       </div>
 
-      <footer class="aw-actions">
-        <span class="aw-status" :class="`is-${statusTone}`" role="status">{{ statusText }}</span>
-        <BaseButton :disabled="!canReset" @click="cancelEdit">取消修改</BaseButton>
-        <BaseButton type="primary" :loading="saving" @click="saveDraft">保存草稿</BaseButton>
-        <BaseButton
-          :loading="publishing"
-          :disabled="!canPublish"
-          :title="canPublish ? '' : '先保存草稿，且确保没有未保存修改'"
-          @click="openPublish"
-        >
-          发布
-        </BaseButton>
-      </footer>
       </template>
     </template>
 
@@ -1310,7 +1397,7 @@ async function toggleToolSet(row: ToolSetDto, nextStatus?: 'ACTIVE' | 'DISABLED'
 
     <!-- 窄屏概览抽屉 -->
     <BaseDrawer v-model:open="overviewOpen" title="配置概览" :width="360">
-      <OverviewPanel
+      <OverviewPanel @section="requestSection"
         :status="selected?.status ?? (isNew ? 'DRAFT' : '')"
         :revision="selected?.revision ?? null"
         :knowledge-count="draft.ksIds.length"
@@ -1418,7 +1505,7 @@ async function toggleToolSet(row: ToolSetDto, nextStatus?: 'ACTIVE' | 'DISABLED'
   height: 100%;
   min-height: 0;
   box-sizing: border-box;
-  padding: 20px 24px 0;
+  padding: 20px 24px 14px;
   overflow: hidden;
   color: var(--aw-text);
   font-size: var(--aw-font);
@@ -1566,6 +1653,7 @@ async function toggleToolSet(row: ToolSetDto, nextStatus?: 'ACTIVE' | 'DISABLED'
 }
 .aw-card__main strong {
   overflow: hidden;
+  padding-right: 76px;
   color: var(--aw-text);
   font-size: 15px;
   font-weight: 640;
@@ -1587,6 +1675,21 @@ async function toggleToolSet(row: ToolSetDto, nextStatus?: 'ACTIVE' | 'DISABLED'
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
+.aw-card__power {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--aw-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.aw-card.is-off .aw-card__main { opacity: 0.62; }
+.aw-card.is-off .aw-card__main:hover,
+.aw-card.is-off .aw-card__main:focus-visible { opacity: 0.88; }
+.aw-card.is-off .aw-card__orb { filter: grayscale(1); opacity: 0.7; }
 .aw-card__menu { position: absolute; right: 10px; bottom: 10px; }
 .aw-card__menu summary {
   padding: 4px 8px;
@@ -1632,15 +1735,8 @@ async function toggleToolSet(row: ToolSetDto, nextStatus?: 'ACTIVE' | 'DISABLED'
 .aw-card__pop p { margin: 4px 6px 2px; color: var(--aw-muted); font-size: 11px; }
 
 /* ---------- 详情返回条 ---------- */
-.aw-backbar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex: none;
-  min-width: 0;
-}
 .aw-back {
-  height: 30px;
+  height: 32px;
   padding: 0 10px 0 8px;
   border: 1px solid var(--aw-border);
   border-radius: var(--aw-control-radius);
@@ -1654,7 +1750,7 @@ async function toggleToolSet(row: ToolSetDto, nextStatus?: 'ACTIVE' | 'DISABLED'
 /* ---------- 三栏 ---------- */
 .aw-body {
   display: grid;
-  grid-template-columns: 240px minmax(0, 1fr) 280px;
+  grid-template-columns: 184px minmax(0, 1fr) 252px;
   gap: var(--aw-gap);
   flex: 1 1 auto;
   min-height: 0;
@@ -1680,29 +1776,18 @@ async function toggleToolSet(row: ToolSetDto, nextStatus?: 'ACTIVE' | 'DISABLED'
   overflow-y: auto;
   scrollbar-width: thin;
 }
-.aw-main__head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  flex: none;
-}
-.aw-main__head h3 {
-  margin: 0;
-  font-size: 16px;
-  line-height: 24px;
-  font-weight: 640;
-  letter-spacing: -0.01em;
-}
-.aw-main__head p {
-  margin: 3px 0 0;
+.aw-power {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   color: var(--aw-muted);
   font-size: 12px;
+  white-space: nowrap;
 }
 .aw-overview-toggle {
   display: none;
   flex: none;
-  height: 30px;
+  height: 32px;
   padding: 0 10px;
   border: 1px solid var(--aw-border);
   border-radius: var(--aw-control-radius);
@@ -1846,17 +1931,32 @@ async function toggleToolSet(row: ToolSetDto, nextStatus?: 'ACTIVE' | 'DISABLED'
 .aw-addrow select { flex: 1 1 auto; min-width: 0; }
 
 /* ---------- 底部操作栏 ---------- */
-.aw-actions {
+.editor-bar, .lifecycle, .prompt-link {
   display: flex;
   align-items: center;
   gap: 12px;
-  flex: none;
-  min-height: 60px;
-  margin: 0 -24px;
-  padding: 0 24px;
-  border-top: 1px solid var(--aw-border);
-  background: var(--aw-bg);
+  flex-wrap: wrap;
 }
+.editor-bar { flex: none; padding-bottom: 14px; border-bottom: 1px solid var(--aw-border-subtle); }
+.editor-bar h2 { font-size: 19px; margin: 0; max-width: 35%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.editor-bar .aw-status { flex: 1 1 120px; }
+.template-field { margin-top: 18px; }
+.template-field p { margin-top: 6px; }
+.lifecycle h4 { margin: 0 auto 0 0; }
+.prompt-link {
+  justify-content: space-between;
+  padding: 18px 20px;
+  text-align: left;
+  color: var(--aw-text);
+  background: var(--aw-surface);
+  border: 1px solid var(--aw-border-subtle);
+  border-radius: var(--aw-radius);
+  cursor: pointer;
+  font: inherit;
+}
+.prompt-link:hover { border-color: var(--aw-focus); }
+.prompt-link small { display: block; color: var(--aw-muted); margin-top: 6px; font-size: 13px; }
+.prompt-link span:last-child { color: var(--aw-focus); font-size: 13px; }
 .aw-status {
   margin-right: auto;
   min-width: 0;
@@ -1981,7 +2081,7 @@ async function toggleToolSet(row: ToolSetDto, nextStatus?: 'ACTIVE' | 'DISABLED'
 
 /* ---------- 窄屏：两栏（隐藏右栏，抽屉可访问） ---------- */
 @container (max-width: 1279px) {
-  .aw-body { grid-template-columns: 208px minmax(0, 1fr); }
+  .aw-body { grid-template-columns: 176px minmax(0, 1fr); }
   .aw-overview { display: none; }
   .aw-overview-toggle { display: inline-flex; align-items: center; }
 }
@@ -1996,8 +2096,8 @@ async function toggleToolSet(row: ToolSetDto, nextStatus?: 'ACTIVE' | 'DISABLED'
   .aw-route { grid-template-columns: 104px minmax(0, 1fr); }
   .aw-route > :last-child { grid-column: 1 / -1; justify-self: start; }
   .aw-toggles { grid-template-columns: minmax(0, 1fr); }
-  .aw-actions { flex-wrap: wrap; padding: 8px 12px; margin: 0 -12px; }
-  .aw-status { flex-basis: 100%; }
+  .editor-bar .aw-status { flex-basis: 100%; }
+  .editor-bar { gap: 6px; }
   .aw-online { display: none; }
   .aw-title { font-size: 20px; line-height: 28px; }
   .aw-addrow { flex-wrap: wrap; }
@@ -2006,11 +2106,9 @@ async function toggleToolSet(row: ToolSetDto, nextStatus?: 'ACTIVE' | 'DISABLED'
 
 @media (max-width: 1024px) {
   .agent-workspace { padding: 14px 16px 0; }
-  .aw-actions { margin: 0 -16px; padding: 0 16px; }
 }
 @media (max-width: 559px) {
   .agent-workspace { padding: 12px 12px 0; }
-  .aw-actions { margin: 0 -12px; padding: 8px 12px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .agent-workspace *,

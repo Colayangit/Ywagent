@@ -10,8 +10,11 @@ $ErrorActionPreference = "Continue"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location (Join-Path $root "frontend")
 
+. (Join-Path $PSScriptRoot "..\scripts\load_dotenv.ps1")
 $env:VITE_USE_MOCK = "false"
-if (-not $env:VITE_API_TARGET) { $env:VITE_API_TARGET = "http://127.0.0.1:8000" }
+$env:VITE_API_TARGET = "http://127.0.0.1:" + ($(if ($DotEnv["API_PORT"]) { $DotEnv["API_PORT"] } else { "8000" }))
+# PowerShell 5.1 has no ?? operator: resolve the port explicitly from .env.
+$webPort = if ($DotEnv["WEB_PORT"]) { $DotEnv["WEB_PORT"] } else { "5173" }
 
 $log = Join-Path $root "_web.log"
 Write-Host "[run_web_local] vite 0.0.0.0:5173 api=$env:VITE_API_TARGET mock=$env:VITE_USE_MOCK"
@@ -22,7 +25,7 @@ if (Test-Path $log) {
 
 # 2>&1 keeps vite stderr in the log; the ForEach-Object turns ErrorRecords into
 # plain strings so PowerShell does not render proxy warnings as red errors.
-& ".\node_modules\.bin\vite.cmd" --host 0.0.0.0 --port 5173 --strictPort 2>&1 |
+& ".\node_modules\.bin\vite.cmd" --host 0.0.0.0 --port $webPort --strictPort 2>&1 |
     ForEach-Object { "$_" } |
     Tee-Object -FilePath $log -Append
 

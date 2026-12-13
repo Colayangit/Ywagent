@@ -101,6 +101,10 @@ def wired():
     domains = {name: _Domain() for name in ("incident", "knowledge", "metric", "topology", "datasource")}
     for name, impl in domains.items():
         contracts.bind_contract_impl(name, impl)
+    # executor 在权限校验后会调用 authorized_assistant（服务授权/数据范围），
+    # 测试里绑放行实现（不抛异常 = 允许），否则 CONTRACT-UNBOUND(0503) 先于
+    # 工具实现抛出，「未预期异常 → COMMON-0500」语义无法验证。
+    contracts.bind_contract_impl("authorized_assistant", lambda user_id, tool=None: None)
     contracts.bind_authorization(lambda token: _ctx(ALL_PERMS))
     try:
         yield domains

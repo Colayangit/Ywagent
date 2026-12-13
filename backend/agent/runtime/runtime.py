@@ -1,4 +1,4 @@
-﻿"""AgentRuntime 实装（M2-AG-03/10；02 §1、04 §11 状态机）。
+"""AgentRuntime 实装（M2-AG-03/10；02 §1、04 §11 状态机）。
 
 - 会话串行：Redis lock:sess:{public_id}（MemoryManager；提交后持有至终态，10s 续租）。
 - client_message_id 幂等：ConversationContract.append_user_message（message 表 unique）。
@@ -154,18 +154,27 @@ class AgentRuntime:
     # ---- 提交（POST /conversations/{id}/messages） ---------------------------
 
     @staticmethod
-    def _load_assistant_snapshot() -> dict[str, Any]:
+    def _load_assistant_snapshot(user_id: int) -> dict[str, Any]:
+        """加载活动智能体快照；无活动发布（未发布/已下架）→ AGENT-1421 拒绝对话。
+
+        口径（2026-12-11）：对话只使用「已发布且未下架」的智能体配置，
+        不再回落内置默认——下架即停服，避免用户以为下架了却仍在服务。"""
         try:
-            return deepcopy(contracts.resolve_assistant_config() or {})
+            snap = contracts.contract_impl("authorized_assistant")(user_id)
+        except ApiError:
+            raise
         except Exception:
             logger.exception("Cannot load active assistant configuration")
-            return {}
+            raise ApiError("AGENT-1421", details={"reason": "config_load_failed"}) from None
+        if not snap:
+            raise ApiError("AGENT-1421", details={"reason": "no_active_assistant"})
+        return deepcopy(snap)
 
     def start_assistant_message(
         self, assistant_id: str, conversation_id: str | None, message: str, client_message_id: str,
         capability: str, run_token: str, ctx: contracts.AuthContext,
     ) -> dict[str, Any]:
-        active = self._load_assistant_snapshot()
+        active = self._load_assistant_snapshot(ctx.user_id)  # 无活动智能体 → AGENT-1421
         active_id = active.get("public_id")
         if assistant_id != "default" and assistant_id != active_id:
             raise ApiError("COMMON-0404", details={"resource": "assistant", "id": assistant_id})
@@ -184,6 +193,10 @@ class AgentRuntime:
         conversation_state = self.memory.require_session(session_public_id)
         if conversation_state.user_id != ctx.user_id:
             raise ApiError("AUTH-1403")
+        # 活动智能体校验前置（取锁前）：无活动发布 → AGENT-1421，不进入运行。
+        # 幂等重放除外：同 client_message_id 的重发直接返回原 run，不因下架而失败。
+        snapshot = (self._load_assistant_snapshot(ctx.user_id) if assistant_snapshot is None
+                    else deepcopy(assistant_snapshot))
         lock_token = self.memory.acquire_session_lock(session_public_id)
         conversation = contracts.contract_impl("conversation")
         try:
@@ -205,8 +218,6 @@ class AgentRuntime:
             from .graph import route_capability
 
             resolved = route_capability(capability)  # AUTO 保留原值，运行期决策层解析
-            snapshot = (self._load_assistant_snapshot() if assistant_snapshot is None
-                        else deepcopy(assistant_snapshot))
             # 长期记忆（M4-17）：仅当生效策略开启时装载用户显式偏好；失败不阻断运行。
             try:
                 policy = (conversation.effective_policy(session_public_id) or {}).get("policy") or {}
@@ -703,7 +714,7 @@ class AgentRuntime:
 
     def select_candidate(self, cs_public_id: str, index: int, run_token: str) -> dict[str, Any]:
         ctx = contracts.resolve_auth_context(run_token)
-        snapshot = self._load_assistant_snapshot()
+        snapshot = self._load_assistant_snapshot(ctx.user_id)
         resolution = self.memory.resolve_candidate(cs_public_id, index, ctx)
         if resolution["duplicate"]:
             resolved_run = resolution.get("resolved_run_id")

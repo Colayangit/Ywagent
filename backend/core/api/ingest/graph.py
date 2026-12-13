@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Header, Request
+from fastapi import APIRouter, Body, Header, Request
 from pydantic import BaseModel, Field
 
 from backend.core.modules.alert.service import AlertService
@@ -49,3 +49,23 @@ def ingest_graph(
         operator=f"ingest:{source.code}",
     )
     return {"data": result}
+
+
+@router.post("/graph/{code}")
+def ingest_graph_by_config(
+    request: Request,
+    code: str,
+    payload: Any = Body(default=None),
+    x_request_id: str | None = Header(default=None, alias="X-Request-Id"),
+) -> dict:
+    """按推送配置接收任意 JSON 载荷：令牌 = 该配置的 token。
+
+    载荷格式由配置的字段映射决定（根数组 / 嵌套对象 / 单对象均可），
+    平台按映射转换后走标准构建发布链路。"""
+    from backend.core.modules.topology.webhook import GraphWebhookService
+
+    auth = (request.headers.get("Authorization") or "").strip()
+    token = auth[len("Bearer "):].strip() if auth.startswith("Bearer ") else ""
+    result = GraphWebhookService.ingest(code, token, payload)
+    return {"data": result}
+

@@ -21,6 +21,10 @@ import {
 } from '@/api/endpoints'
 import { useAuthStore } from '@/stores/auth'
 
+import { useActionConfirm } from '@/composables/useActionConfirm'
+
+const ask = useActionConfirm()
+
 const toast = useToastStore()
 const auth = useAuthStore()
 
@@ -110,7 +114,12 @@ const form = reactive({
 })
 
 const orgOptions = computed(() => orgs.value)
-const activeRoles = computed(() => roles.value.filter((r) => r.status !== 'DISABLED'))
+const activeRoles = computed(() => roles.value.filter(r =>
+  (r.status === 'ACTIVE' && !String(r.code).startsWith('MIGRATED_')) || form.roleIds.includes(Number(r.roleId))))
+function roleLabel(code: string) {
+  const role = roles.value.find(r => r.code === code)
+  return (role?.name ?? code) + (role?.status === 'DISABLED' ? ' · 已停用' : '')
+}
 
 function beginCreate(): void {
   editing.value = null
@@ -150,7 +159,7 @@ async function remove(row: AdminRow): Promise<void> {
     toast.error('不能删除当前登录账号')
     return
   }
-  if (!window.confirm(`确认删除用户「${String(row.username ?? '')}」？\n\n会同时清理该用户的角色、会话与资源授权，删除后不可恢复。`)) {
+  if (!(await ask(`删除用户「${String(row.username ?? '')}」？`, '会同时清理该用户的角色、会话与资源授权，删除后不可恢复。', '删除用户', true))) {
     return
   }
   try {
@@ -215,7 +224,6 @@ async function save(): Promise<void> {
   <div class="page">
     <header class="page-head">
       <div>
-        <p class="page-kicker">系统配置 · 账号与授权</p>
         <h1 class="page-title">用户管理</h1>
       </div>
       <div class="head-actions">
@@ -243,7 +251,7 @@ async function save(): Promise<void> {
     <BaseTable v-else :columns="columns" :rows="rows" :loading="loading" row-key="userId">
       <template #cell-roles="{ value }">
         <span v-if="Array.isArray(value) && value.length" class="chips">
-          <code v-for="code in value" :key="String(code)" class="chip">{{ code }}</code>
+          <code v-for="code in value" :key="String(code)" class="chip">{{ roleLabel(String(code)) }}</code>
         </span>
         <span v-else class="muted">未分配</span>
       </template>
@@ -305,6 +313,7 @@ async function save(): Promise<void> {
 
         <section class="form-sec">
           <div class="fs-title">角色分配</div>
+          <p class="muted">{{ form.roleIds.length ? '多个启用角色的功能和资源权限合并生效。' : '未分配角色，用户没有业务操作权限。' }}</p>
           <div class="chips">
             <button
               v-for="r in activeRoles"
@@ -312,7 +321,7 @@ async function save(): Promise<void> {
               type="button"
               :class="['chip', 'clickable', { on: form.roleIds.includes(Number(r.roleId)) }]"
               @click="toggleRole(Number(r.roleId))"
-            >{{ r.name }} <small>{{ r.code }}</small></button>
+            >{{ roleLabel(String(r.code)) }} <small>{{ String(r.code).startsWith('MIGRATED_') ? '专属角色，解除后自动清理' : r.code }}</small></button>
             <span v-if="!activeRoles.length" class="muted">暂无可用角色</span>
           </div>
         </section>

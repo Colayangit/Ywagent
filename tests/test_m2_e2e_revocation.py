@@ -120,7 +120,14 @@ def test_revocation_isolation(e2e, collection) -> None:
     with e2e.sm() as s, s.begin():
         ks_id = common.new_ks(s, "TESTE2E-set-iso")
     attachment_id = common.upload_and_publish(ks_id, collection)
-    contracts.bind_assistant_config(lambda: {"knowledge_set_ids": [ks_id]})
+    from backend.core.modules.assistant.service import AssistantService
+
+    service = AssistantService()
+    config = service.save_draft(
+        name=f"TESTE2E-{uuid.uuid4().hex[:8]}", capability_routes={},
+        knowledge_set_ids=[ks_id], tool_enabled={"knowledge.search": True},
+        tool_set_id=service.list_tool_sets()[0]["tool_set_id"], operator=common.CREATOR)
+    service.publish(config["config_id"], operator=common.CREATOR)
     uid_a, jti_a = common.make_user(e2e.engine, "TESTE2E-userA", common.CHAT_PERMS)
     uid_b, jti_b = common.make_user(e2e.engine, "TESTE2E-userB", common.CHAT_PERMS)
     grant_a = common.grant_ks(uid_a, ks_id)
@@ -226,7 +233,10 @@ def test_revocation_isolation(e2e, collection) -> None:
             "SELECT subject_id, object_id FROM audit_log "
             "WHERE event_code = 'authz_grant_changed' AND object_id = :grant "
             "AND detail_json->>'action' = 'revoke'"), {"grant": str(grant_a)}).all()
-    assert revoked_grants == [(str(uid_a), str(grant_a))]
+    from backend.core.modules.authorization.service import AuthorizationService
+
+    role_id = AuthorizationService().user_role_ids(uid_a)[0]
+    assert revoked_grants == [(str(role_id), str(grant_a))]
 
     e2e.runtime.bus._client().delete(e2e.runtime.bus.key(run_id))
     expired = e2e.api.get(f"/api/v1/runs/{run_id}/events", headers=headers_a)
@@ -239,7 +249,7 @@ def test_first_message_reuses_conversation_and_run(e2e, monkeypatch) -> None:
     configuration = {"capability_routes": {"GENERATION": "old-route"}}
     from backend.shared.contracts import contracts as contract_registry
 
-    monkeypatch.setattr(contract_registry, "_assistant_config_impl", lambda: configuration)
+    monkeypatch.setitem(contract_registry._contract_impls, "authorized_assistant", lambda user_id: configuration)
     execute = AgentRuntime._execute_thread
 
     def publish_during_dispatch(self, *args, **kwargs):

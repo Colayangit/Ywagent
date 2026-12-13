@@ -23,6 +23,10 @@ import {
 import type { AlertSourceDto } from '@/api/types'
 import { ALERT_SOURCE_TYPE_LABELS, COMMON_STATUS_LABELS } from '@/utils/labels'
 
+import { useActionConfirm } from '@/composables/useActionConfirm'
+
+const ask = useActionConfirm()
+
 const page = ref(1)
 const pageSize = 10
 
@@ -164,7 +168,7 @@ const rotatedToken = ref('')
 const rotatedCode = ref('')
 
 async function rotate(row: AlertSourceDto): Promise<void> {
-  if (!window.confirm(`轮换「${row.name}」的 Token？旧 Token 立即失效，上游需要同步更新。`)) return
+  if (!(await ask(`轮换「${row.name}」的 Token？`, '旧 Token 立即失效，上游需要同步更新。', '轮换 Token', true))) return
   actingId.value = row.sourceId
   try {
     const res = await rotateAlertSourceToken(row.sourceId)
@@ -180,7 +184,7 @@ async function rotate(row: AlertSourceDto): Promise<void> {
 }
 
 async function remove(row: AlertSourceDto): Promise<void> {
-  if (!window.confirm(`删除接入来源「${row.name}」？已有事件的来源需先停用。`)) return
+  if (!(await ask(`删除接入来源「${row.name}」？`, '已有事件的来源需先停用。', '删除来源', true))) return
   actingId.value = row.sourceId
   try {
     await deleteAlertSource(row.sourceId)

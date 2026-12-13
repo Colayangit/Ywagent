@@ -20,33 +20,42 @@ const DISPOSITION_TYPE_TEXT: Record<string, string> = {
   create_ticket: '建单（历史）',
 }
 
-const emit = defineEmits<{ collapse: [] }>()
+const emit = defineEmits<{ collapse: []; cite: [source: Citation] }>()
 const session = useSessionStore()
 const tab = ref<'analysis' | 'run' | 'sources'>('analysis')
 
+/* 节点中文名与职责说明（M4-82）：点击节点展开详情 */
+const NODE_META: Record<string, { label: string; desc: string }> = {
+  decision: { label: '意图决策', desc: '分析你的问题属于哪类，决定走哪条处理路径' },
+  retrieve: { label: '知识检索', desc: '从知识库召回与问题相关的资料片段' },
+  compose: { label: '组织回答', desc: '汇总工具结果与检索内容，生成最终回答' },
+  factcard: { label: '事实卡', desc: '整理故障分析的关键事实与结论状态' },
+  plan_execute: { label: '工具取证', desc: '按计划逐步调用工具收集证据' },
+  format: { label: '结构化输出', desc: '把检索结果整理成结构化列表' },
+  validate: { label: '结论校验', desc: '校验根因分析的证据是否支撑结论' },
+}
+const expandedNode = ref<string | null>(null)
+
+function nodeMeta(nodeId: string): { label: string; desc: string } {
+  return NODE_META[nodeId] ?? { label: nodeId, desc: '' }
+}
+
+function toggleNode(nodeId: string, attempt: number): void {
+  const key = `${nodeId}-${attempt}`
+  expandedNode.value = expandedNode.value === key ? null : key
+}
+
 const fact = computed(() => session.factCard)
 
-const lastAi = computed(() => {
-  for (const m of [...session.messages].reverse()) {
-    for (const p of [...m.parts].reverse()) {
-      if (p.kind === 'ai') return p
+// 编号只在一轮回答内有效；旧回答从各自的行内引用或文末依据打开。
+const citations = computed<Citation[]>(() => {
+  for (const message of [...session.messages].reverse()) {
+    for (const part of [...message.parts].reverse()) {
+      if (part.kind === 'user') return []
+      if (part.kind === 'ai' && part.citations.length) return part.citations
     }
   }
-  return null
-})
-
-const citations = computed<Citation[]>(() => {
-  const part = lastAi.value
-  if (!part || part.kind !== 'ai') return []
-  const seen = new Set<string>()
-  const out: Citation[] = []
-  for (const c of part.citations) {
-    const key = String(c.chunk_id ?? `${c.document_version_id ?? c.doc_id}:${c.chunk_seq ?? ''}`)
-    if (seen.has(key)) continue
-    seen.add(key)
-    out.push(c)
-  }
-  return out
+  return []
 })
 
 const nodes = computed(() => session.runNodes)
@@ -189,16 +198,22 @@ const chip = computed(() => ({
       <!-- 运行 -->
       <template v-else-if="tab === 'run'">
         <div v-if="nodes.length" class="time-line">
-          <div v-for="n in nodes" :key="`${n.node_id}-${n.attempt}`" class="node">
+          <div v-for="n in nodes" :key="`${n.node_id}-${n.attempt}`" class="node"
+               role="button" @click="toggleNode(n.node_id, n.attempt)">
             <span class="node-dot" :class="nodeTone(n.status)" />
             <div class="node-body">
-              <div class="node-name mono">{{ n.node_id }}</div>
+              <div class="node-name">{{ nodeMeta(n.node_id).label }}</div>
               <div class="node-meta">
                 <span class="node-st" :class="nodeTone(n.status)">{{ labelOf(COMMON_STATUS_LABELS, n.status) }}</span>
                 <span v-if="n.attempt > 1" class="mono">第 {{ n.attempt }} 次</span>
                 <span class="mono node-ms">{{ fmt(n.duration_ms) }}</span>
               </div>
             </div>
+          </div>
+          <div v-for="n in nodes" :key="`detail-${n.node_id}-${n.attempt}`"
+               v-show="expandedNode === `${n.node_id}-${n.attempt}`" class="node-detail">
+            <div class="node-desc">{{ nodeMeta(n.node_id).desc || '该节点暂无说明。' }}</div>
+            <div class="mono">节点标识：{{ n.node_id }} · 耗时：{{ fmt(n.duration_ms) }} · 尝试：{{ n.attempt }} 次</div>
           </div>
         </div>
         <div v-else class="none-state">
@@ -211,15 +226,17 @@ const chip = computed(() => ({
       <!-- 来源 -->
       <template v-else>
         <div v-if="citations.length" class="src-list">
-          <div v-for="(c, i) in citations" :key="c.chunk_id ?? `${c.doc_id}-${i}`" class="src">
+          <button v-for="(c, i) in citations" :key="i" type="button" class="src src-click"
+                  title="查看命中分段" @click="emit('cite', c)">
             <span class="src-i">{{ i + 1 }}</span>
-            <div class="src-body">
-              <div class="src-doc">{{ c.doc_name || c.doc_id }}</div>
-              <div class="src-meta mono">
-                v{{ c.version }}<template v-if="c.chunk_seq"> · 段 {{ c.chunk_seq }}</template><template v-if="sectionLeaf(c.section_path || c.section)"> · {{ sectionLeaf(c.section_path || c.section) }}</template><template v-if="c.page"> · P{{ c.page }}</template>
-              </div>
-            </div>
-          </div>
+            <span class="src-body">
+              <span class="src-doc">{{ c.doc_name || c.doc_id || '来源文档' }}</span>
+              <span class="src-meta">
+                <template v-if="c.version">v{{ c.version }}</template><template v-if="c.chunk_seq != null"> · 段 {{ c.chunk_seq }}</template><template v-if="sectionLeaf(c.section_path || c.section)"> · {{ sectionLeaf(c.section_path || c.section) }}</template><template v-if="c.page"> · P{{ c.page }}</template>
+              </span>
+            </span>
+            <span class="src-arrow" aria-hidden="true">›</span>
+          </button>
         </div>
         <div v-else class="none-state">
           <AppIcon name="doc" :size="18" />
@@ -576,6 +593,11 @@ const chip = computed(() => ({
   font-size: 9.5px;
   color: var(--txt-3);
 }
+
+.node { cursor: pointer; }
+.node:hover .node-name { color: var(--txt-strong); }
+.node-detail { margin: -6px 0 10px; padding: 8px 10px; border-left: 2px solid var(--line); font-size: 12px; color: var(--txt-2); }
+.node-desc { margin-bottom: 4px; }
 .node-st.ok {
   color: #a4e0cb;
 }
@@ -601,6 +623,12 @@ const chip = computed(() => ({
   border: 1px solid var(--line);
   background: rgba(255, 255, 255, 0.022);
 }
+.src.src-click { cursor: pointer; }
+.src.src-click:hover { border-color: var(--acc); }
+.src.src-click { font: inherit; text-align: left; align-items: center; color: var(--txt); }
+.src-doc, .src-meta { display: block; }
+.src-arrow { margin-left: auto; color: var(--txt-2); }
+.src.src-click:hover { background: color-mix(in srgb, var(--acc) 7%, transparent); }
 .src-i {
   flex: none;
   display: grid;
@@ -609,7 +637,7 @@ const chip = computed(() => ({
   height: 17px;
   border-radius: 5px;
   background: rgba(145, 168, 204, 0.14);
-  color: #cdd8e8;
+  color: var(--txt-2);
   font-family: var(--font-mono);
   font-size: 9.5px;
 }

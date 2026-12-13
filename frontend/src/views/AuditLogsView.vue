@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
+import { useToastStore } from '@/stores/toast'
+import { useActionConfirm } from '@/composables/useActionConfirm'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseDrawer from '@/components/ui/BaseDrawer.vue'
+import BaseModal from '@/components/ui/BaseModal.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseTable, { type TableColumn } from '@/components/ui/BaseTable.vue'
 import StatusTag from '@/components/ui/StatusTag.vue'
 import ErrorState from '@/components/ui/ErrorState.vue'
-import { fetchAuditEventCodes, fetchAuditLogs, type AdminRow } from '@/api/endpoints'
+import { deleteAuditLog, deleteAuditLogsBatch, fetchAuditEventCodes, fetchAuditLogs, fetchUsers, type AdminRow } from '@/api/endpoints'
 import {
   COMMON_STATUS_LABELS,
   SUBJECT_TYPE_LABELS,
@@ -14,6 +17,9 @@ import {
   labelOf,
   objectTypeLabel,
 } from '@/utils/labels'
+
+const toast = useToastStore()
+const ask = useActionConfirm()
 
 const rows = ref<AdminRow[]>([])
 const eventCodes = ref<string[]>([])
@@ -34,6 +40,74 @@ const filters = reactive({
   to: '',
 })
 
+const rangeOpen = ref(false)
+const rangeMode = ref<'time' | 'user'>('time')
+const rangeFrom = ref('')
+const rangeTo = ref('')
+const rangeUser = ref('')
+const userOptions = ref<{ id: number; username: string }[]>([])
+
+async function loadUsers(): Promise<void> {
+  try {
+    const r = await fetchUsers({ page: 1, pageSize: 200 })
+    userOptions.value = (r.items ?? [])
+      .map((u) => ({ id: Number(u.userId ?? 0), username: String(u.username ?? '') }))
+      .filter((u) => u.username)
+  } catch {
+    /* 拉取失败时下拉只有「全部用户」，其它筛选不受影响 */
+  }
+}
+
+async function removeLog(row: AdminRow): Promise<void> {
+  if (!(await ask(`删除这条操作日志？`, '', '删除操作日志', true))) return
+  try {
+    await deleteAuditLog(Number(row.logId))
+    toast.success('操作日志已删除')
+    await load()
+  } catch (e) {
+    toast.error(`删除失败：${message(e, '操作失败')}`)
+  }
+}
+
+async function removeRange(): Promise<void> {
+  if (rangeMode.value === 'time') {
+    if (!rangeFrom.value || !rangeTo.value) {
+      toast.error('请选择开始和结束时间')
+      return
+    }
+    if (new Date(rangeFrom.value).getTime() >= new Date(rangeTo.value).getTime()) {
+      toast.error('开始时间必须早于结束时间')
+      return
+    }
+    if (!(await ask(`删除 ${rangeFrom.value.replace('T', ' ')} 至 ${rangeTo.value.replace('T', ' ')} 时间段内的全部操作日志？此操作不可恢复。`, '', '按时间段批量删除', true))) return
+    try {
+      const toIso = (v: string) => new Date(v).toISOString()
+      const r = await deleteAuditLogsBatch({ start: toIso(rangeFrom.value), end: toIso(rangeTo.value) })
+      toast.success(`已删除 ${r.deleted} 条操作日志`)
+      rangeOpen.value = false
+      await load()
+    } catch (e) {
+      toast.error(`批量删除失败：${message(e, '操作失败')}`)
+    }
+    return
+  }
+  // 按用户名
+  const uname = userOptions.value.find((u) => String(u.id) === rangeUser.value)?.username ?? rangeUser.value
+  if (!uname) {
+    toast.error('请选择要删除的用户')
+    return
+  }
+  if (!(await ask(`删除用户 ${uname} 的全部操作日志？此操作不可恢复。`, '', '按用户批量删除', true))) return
+  try {
+    const r = await deleteAuditLogsBatch({ createdBy: uname })
+    toast.success(`已删除 ${r.deleted} 条操作日志`)
+    rangeOpen.value = false
+    await load()
+  } catch (e) {
+    toast.error(`批量删除失败：${message(e, '操作失败')}`)
+  }
+}
+
 const columns: TableColumn[] = [
   { key: 'createdAt', title: '时间', width: '170px', mono: true },
   { key: 'eventCode', title: '事件', width: '210px', mono: true },
@@ -44,7 +118,12 @@ const columns: TableColumn[] = [
   { key: 'actions', title: '详情', width: '80px' },
 ]
 
-const message = (e: unknown, fallback: string) => (e instanceof Error ? e.message : fallback)
+const message = (e: unknown, fallback: string) => {
+  const anyE = e as { body?: { message?: string; details?: { reason?: string } }; message?: string }
+  const reason = anyE?.body?.details?.reason
+  const base = anyE?.body?.message || anyE?.message || fallback
+  return reason ? `${base}（${reason}）` : base
+}
 const fmt = (value: unknown) =>
   typeof value === 'string' && value ? value.replace('T', ' ').slice(0, 19) : '—'
 const isoOf = (local: string): string | undefined => {
@@ -59,9 +138,7 @@ async function load(): Promise<void> {
   try {
     const res = await fetchAuditLogs({
       eventCode: filters.eventCode || undefined,
-      objectType: filters.objectType.trim() || undefined,
-      objectId: filters.objectId.trim() || undefined,
-      subjectId: filters.subjectId.trim() || undefined,
+          subjectId: filters.subjectId.trim() || undefined,
       createdBy: filters.createdBy.trim() || undefined,
       result: filters.result || undefined,
       from: isoOf(filters.from),
@@ -79,6 +156,7 @@ async function load(): Promise<void> {
 }
 
 onMounted(async () => {
+  void loadUsers()
   await load()
   try {
     eventCodes.value = await fetchAuditEventCodes()
@@ -94,7 +172,7 @@ function search(): void {
 }
 function reset(): void {
   Object.assign(filters, {
-    eventCode: '', objectType: '', objectId: '', subjectId: '',
+    eventCode: '', subjectId: '',
     createdBy: '', result: '', from: '', to: '',
   })
   search()
@@ -124,9 +202,8 @@ const detailJson = computed(() => {
   <div class="page">
     <header class="page-head">
       <div>
-        <p class="page-kicker">系统配置 · 审计</p>
         <h1 class="page-title">操作日志</h1>
-              </div>
+      </div>
       <div class="head-actions">
         <span class="total">共 {{ total }} 条</span>
       </div>
@@ -140,10 +217,14 @@ const detailJson = computed(() => {
           <option v-for="code in eventCodes" :key="code" :value="code">{{ eventCodeLabel(code) }}</option>
         </select>
       </label>
-      <BaseInput v-model="filters.objectType" label="对象类型" placeholder="如 datasource（数据源）" @keyup.enter="search" />
-      <BaseInput v-model="filters.objectId" label="对象 ID" @keyup.enter="search" />
       <BaseInput v-model="filters.subjectId" label="主体" placeholder="用户 ID / 名称" @keyup.enter="search" />
-      <BaseInput v-model="filters.createdBy" label="操作者" @keyup.enter="search" />
+      <label class="select-field">
+        <span>操作者</span>
+        <select v-model="filters.createdBy" @change="search">
+          <option value="">全部用户</option>
+          <option v-for="u in userOptions" :key="u.id" :value="u.username">{{ u.username }}</option>
+        </select>
+      </label>
       <label class="select-field">
         <span>结果</span>
         <select v-model="filters.result" @change="search">
@@ -164,6 +245,7 @@ const detailJson = computed(() => {
         <BaseButton type="primary" @click="search">查询</BaseButton>
         <BaseButton @click="reset">重置</BaseButton>
         <BaseButton @click="load">刷新</BaseButton>
+        <BaseButton type="danger" @click="rangeOpen = true">批量删除</BaseButton>
       </div>
     </section>
 
@@ -183,7 +265,10 @@ const detailJson = computed(() => {
         <StatusTag :tone="value === 'SUCCESS' ? 'ok' : 'critical'" :text="labelOf(COMMON_STATUS_LABELS, value)" />
       </template>
       <template #cell-actions="{ row }">
+        <div class="row-actions">
         <BaseButton @click.stop="inspect(row as AdminRow)">查看</BaseButton>
+        <BaseButton @click.stop="removeLog(row as AdminRow)">删除</BaseButton>
+      </div>
       </template>
     </BaseTable>
 
@@ -193,6 +278,30 @@ const detailJson = computed(() => {
       <BaseButton :disabled="page >= pages" @click="goto(page + 1)">下一页</BaseButton>
     </div>
 
+    <BaseModal v-model:open="rangeOpen" title="批量删除操作日志">
+      <p class="range-hint">此操作不可恢复，请谨慎选择删除条件。</p>
+      <div class="range-tabs">
+        <button :class="['range-tab', { active: rangeMode === 'time' }]" @click="rangeMode = 'time'">按时间段</button>
+        <button :class="['range-tab', { active: rangeMode === 'user' }]" @click="rangeMode = 'user'">按用户名</button>
+      </div>
+      <div v-if="rangeMode === 'time'" class="range-form">
+        <label class="time-field"><span>开始时间</span><input v-model="rangeFrom" type="datetime-local" /></label>
+        <label class="time-field"><span>结束时间</span><input v-model="rangeTo" type="datetime-local" /></label>
+      </div>
+      <div v-else class="range-form">
+        <label class="select-field">
+          <span>操作者</span>
+          <select v-model="rangeUser">
+            <option value="">请选择用户</option>
+            <option v-for="u in userOptions" :key="u.id" :value="String(u.id)">{{ u.username }}</option>
+          </select>
+        </label>
+      </div>
+      <template #footer>
+        <BaseButton @click="rangeOpen = false">取消</BaseButton>
+        <BaseButton type="danger" :disabled="rangeMode === 'time' ? (!rangeFrom || !rangeTo) : !rangeUser" @click="removeRange">确认删除</BaseButton>
+      </template>
+    </BaseModal>
     <BaseDrawer v-model:open="detailOpen" title="审计详情" :width="640">
       <div v-if="detail" class="detail">
         <dl>
@@ -215,6 +324,16 @@ const detailJson = computed(() => {
 </template>
 
 <style scoped>
+.range-tabs { display: flex; gap: 8px; margin-bottom: 14px; }
+.range-tab { flex: 1; height: 34px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--txt-3); font-size: 13px; cursor: pointer; }
+.range-tab.active { border-color: var(--acc); background: var(--active); color: var(--txt); }
+.range-hint { margin-bottom: 14px; font-size: 12.5px; color: var(--txt-3); }
+.range-form { display: flex; flex-direction: column; gap: 12px; }
+.row-actions {
+  display: flex;
+  gap: 6px;
+}
+
 .page { width: 100%; }
 .page-kicker { margin-bottom: 6px; color: var(--acc); font: 9.5px/1 var(--font-mono); letter-spacing: 0.18em; text-transform: uppercase; }
 .head-actions { display: flex; align-items: center; gap: 10px; justify-content: flex-end; }

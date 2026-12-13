@@ -2,7 +2,7 @@
 
 覆盖：目录聚合、用户/角色主体的全量替换、知识集/工具集/智能体资源校验、
 差异撤销与 perm_version 传播、单条撤销、401。
-资产已不是对外授权维度（改为自动发现 + 内部记录），不再有 ASSET 展开用例。
+数据源和资产使用独立授权维度。
 """
 
 from __future__ import annotations
@@ -132,14 +132,14 @@ def _perm_version(user_id: int) -> int:
     return _read()
 
 
-def test_catalog_and_user_grants(client, sessionmaker_):
+def test_catalog_and_role_grants(client, sessionmaker_):
     seed = _seed(sessionmaker_)
     api = client
 
     catalog = api.get("/api/v1/service-authorizations/catalog", headers=_hdr())
     assert catalog.status_code == 200, catalog.text
     body = catalog.json()["data"]
-    assert any(u["user_id"] == seed["user_id"] for u in body["subjects"]["users"])
+    assert body["subjects"]["users"] == []
     assert any(r["role_id"] == seed["role_id"] for r in body["subjects"]["roles"])
     assert any(k["ks_id"] == seed["ks_id"] for k in body["resources"]["knowledge_sets"])
     assert any(t["tool_set_id"] == seed["tool_set_id"]
@@ -147,11 +147,17 @@ def test_catalog_and_user_grants(client, sessionmaker_):
     assert any(c["config_id"] == seed["config_id"] for c in body["resources"]["assistants"])
     dims = {d["resource_type"]: d for d in body["dimensions"]}
     assert dims["KNOWLEDGE_SET"]["enforced"] is True
-    assert dims["TOOL_SET"]["enforced"] is False
+    assert dims["ASSET"]["enforced"] is True
+    assert dims["DATASOURCE"]["enforced"] is True
+    assert dims["TOOL_SET"]["enforced"] is True
+    assert dims["ASSISTANT"]["enforced"] is True
+    from backend.core.modules.authorization.service import AuthorizationService
+
+    AuthorizationService().assign_role(seed["user_id"], seed["role_id"])
 
     before = _perm_version(seed["user_id"])
     put = api.put(
-        f"/api/v1/service-authorizations/USER/{seed['user_id']}", headers=_hdr(),
+        f"/api/v1/service-authorizations/ROLE/{seed['role_id']}", headers=_hdr(),
         json={
             "knowledge_set_ids": [seed["ks_id"]],
             "tool_set_ids": [seed["tool_set_id"]],
@@ -168,21 +174,32 @@ def test_catalog_and_user_grants(client, sessionmaker_):
 
     assert _perm_version(seed["user_id"]) > before
 
-    # 全量替换：只保留知识集，其余撤销
-    replaced = api.put(
-        f"/api/v1/service-authorizations/USER/{seed['user_id']}", headers=_hdr(),
+    # 未提交的维度保持不变（增量保存）
+    kept = api.put(
+        f"/api/v1/service-authorizations/ROLE/{seed['role_id']}", headers=_hdr(),
         json={"knowledge_set_ids": [seed["ks_id"]]})
-    assert replaced.status_code == 200, replaced.text
-    r2 = replaced.json()["data"]
-    assert r2["kept"] == 1 and r2["revoked"] == 2
+    assert kept.status_code == 200, kept.text
+    r2 = kept.json()["data"]
+    assert r2["kept"] == 1 and r2["revoked"] == 0 and r2["changed"] is False
     d2 = r2["authorization"]
-    assert d2["tool_sets"] == [] and d2["assistants"] == []
-    assert len(d2["knowledge_sets"]) == 1
+    assert len(d2["tool_sets"]) == 1 and len(d2["assistants"]) == 1
+
+    # 显式传空数组才清空该维度
+    replaced = api.put(
+        f"/api/v1/service-authorizations/ROLE/{seed['role_id']}", headers=_hdr(),
+        json={"knowledge_set_ids": [seed["ks_id"]],
+              "tool_set_ids": [], "assistant_ids": []})
+    assert replaced.status_code == 200, replaced.text
+    r3 = replaced.json()["data"]
+    assert r3["kept"] == 1 and r3["revoked"] == 2
+    d3 = r3["authorization"]
+    assert d3["tool_sets"] == [] and d3["assistants"] == []
+    assert len(d3["knowledge_sets"]) == 1
 
     listing = api.get("/api/v1/service-authorizations", headers=_hdr())
     assert listing.status_code == 200
     entry = next(x for x in listing.json()["data"]
-                 if x["subject_type"] == "USER" and x["subject_id"] == seed["user_id"])
+                 if x["subject_type"] == "ROLE" and x["subject_id"] == seed["role_id"])
     assert entry["knowledge_set_count"] == 1 and entry["subject_name"]
 
 
@@ -224,22 +241,27 @@ def test_role_subject_and_revoke_single(client, sessionmaker_):
 def test_validation_errors(client, sessionmaker_):
     seed = _seed(sessionmaker_)
     api = client
-    url = f"/api/v1/service-authorizations/USER/{seed['user_id']}"
+    url = f"/api/v1/service-authorizations/ROLE/{seed['role_id']}"
 
+    denied = api.put(f"/api/v1/service-authorizations/USER/{seed['user_id']}", headers=_hdr(), json={})
+    assert denied.status_code == 422
     unknown_ks = api.put(url, headers=_hdr(), json={"knowledge_set_ids": [99999999]})
     assert unknown_ks.status_code == 404
+    # 空请求体 = 三个维度与功能权限都不改，只读一次
+    noop = api.put(url, headers=_hdr(), json={})
+    assert noop.status_code == 200 and noop.json()["data"]["changed"] is False
 
     bad_subject = api.get("/api/v1/service-authorizations/APP/1", headers=_hdr())
     assert bad_subject.status_code == 422 and bad_subject.json()["code"] == "COMMON-0422"
 
-    # ASSET 已不是服务授权维度：服务层直接拒绝
+    # ASSET 不能写入知识库 DATA 维度
     from backend.core.modules.authorization.service import AuthorizationService
     from backend.shared.persistence.base import current_session
 
     @transactional()
     def _apply_asset():
         return AuthorizationService.apply_grants(
-            current_session(), "USER", seed["user_id"],
+            current_session(), "ROLE", seed["role_id"],
             [{"grant_dim": "DATA", "resource_type": "ASSET", "resource_id": 1}],
             operator=OPERATOR)
 

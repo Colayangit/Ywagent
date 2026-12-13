@@ -647,6 +647,37 @@ class ModelCatalogService:
         return {"route_id": int(route_id), "deleted": True}
 
     # ---- 内部 ---------------------------------------------------------------
+
+    def set_default_route(self, session: Any, route_id: int, *,
+                          operator: str = "api") -> dict[str, Any]:
+        """把路由设为其能力的平台默认（仅 route_key 为空的候选）。
+
+        目标 priority 提到 1000，同能力其它平台默认路由降为 100；
+        resolve 按 capability + route_key IS NULL + priority 最大者取默认。
+        """
+        from backend.core.engines.model_gateway.models import ModelRoute
+
+        row = session.get(ModelRoute, int(route_id))
+        if row is None:
+            raise ApiError("COMMON-0404", details={
+                "resource": "model_route", "reason": "not_found"})
+        if row.route_key:
+            raise ApiError("COMMON-0422", details={
+                "field": "route_key", "reason": "named_route_cannot_be_default"})
+        siblings = session.execute(
+            select(ModelRoute).where(
+                ModelRoute.capability == row.capability,
+                ModelRoute.route_key.is_(None))).scalars().all()
+        for r in siblings:
+            if int(r.route_id) == int(route_id):
+                r.priority = 1000
+                r.updated_by = operator
+            else:
+                r.priority = min(int(r.priority), 100)
+                r.updated_by = operator
+        session.flush()
+        return self._route_view(session, row)
+
     @staticmethod
     def _capability(value: str) -> str:
         capability = str(value or "").upper()

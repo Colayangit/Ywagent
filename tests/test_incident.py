@@ -94,6 +94,13 @@ def client(source, monkeypatch):
             user_id=990101, username="TESTIN-op1", permission_codes=ALL_CODES,
         ),
     )
+    # 数据范围守卫读真实授权表；本文件用例统一以「全部数据范围」身份运行。
+    from backend.core.modules.authorization.service import AuthorizationService
+
+    monkeypatch.setattr(
+        AuthorizationService, "explicit_resource_scope",
+        staticmethod(lambda session, user_id, resource_type: None),
+    )
     app = FastAPI()
     app.include_router(api_v1_router)
 
@@ -665,6 +672,49 @@ def test_incident_list_and_detail(db, client, source):
 
     r3 = client.get("/api/v1/incidents/NOPE-not-exists", headers={"Authorization": "Bearer t"})
     assert r3.status_code == 404 and r3.json()["code"] == "COMMON-0404"
+
+
+def test_incident_rest_respects_asset_scope(db, client, source, monkeypatch):
+    """REST 列表/详情/复核与智能体工具同口径：部分 ASSET 授权只可见范围内事件。"""
+    from backend.core.modules.authorization.service import AuthorizationService
+    from backend.shared.identity.object_key import object_id
+
+    _ingest(source, [_item(source, "scope-1", asset="db-scope-a")])
+    _merge()
+    eps = _episodes(db, source)
+    iid = eps[0]["incident_id"]
+    pub = db.execute(text("SELECT public_id FROM incident WHERE incident_id=:i"),
+                     {"i": iid}).scalar()
+    mine = object_id("db-scope-a", source_type="ALERT")
+    other = object_id("db-scope-b", source_type="ALERT")
+    assert mine != other
+
+    monkeypatch.setattr(
+        AuthorizationService, "explicit_resource_scope",
+        staticmethod(lambda session, user_id, resource_type: [mine]),
+    )
+    r = client.get("/api/v1/incidents", headers={"Authorization": "Bearer t"},
+                   params={"page_size": 200})
+    assert r.status_code == 200
+    assert any(it["incident_id"] == iid for it in r.json()["data"])
+    assert client.get(
+        f"/api/v1/incidents/{pub}", headers={"Authorization": "Bearer t"}
+    ).status_code == 200
+
+    monkeypatch.setattr(
+        AuthorizationService, "explicit_resource_scope",
+        staticmethod(lambda session, user_id, resource_type: [other]),
+    )
+    r = client.get("/api/v1/incidents", headers={"Authorization": "Bearer t"},
+                   params={"page_size": 200})
+    assert all(it["incident_id"] != iid for it in r.json()["data"])
+    denied = client.get(f"/api/v1/incidents/{pub}", headers={"Authorization": "Bearer t"})
+    assert denied.status_code == 403 and denied.json()["code"] == "AUTH-1403"
+    review_denied = client.post(
+        f"/api/v1/incidents/{pub}/reviews", headers={"Authorization": "Bearer t"},
+        json={"actual_root_cause": "x", "expected_revision": 1},
+    )
+    assert review_denied.status_code == 403 and review_denied.json()["code"] == "AUTH-1403"
 
 
 # ---------------------------------------------------------------------------
