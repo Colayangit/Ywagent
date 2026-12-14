@@ -16,6 +16,20 @@ const draft = ref('')
 const box = ref<HTMLTextAreaElement | null>(null)
 const root = ref<HTMLElement | null>(null)
 
+const SUGGESTIONS = [
+  { icon: 'table', text: '这个库有哪些表？', hint: '数据库查询' },
+  { icon: 'alert', text: '最近的未恢复事件有哪些？', hint: '事件中心' },
+  { icon: 'doc', text: '运维手册里怎么处理数据库连接告警？', hint: '知识库检索' },
+  { icon: 'activity', text: '帮我分析当前 Redis 连接数偏高，可能是什么原因？', hint: '根因分析' },
+]
+
+async function fillPrompt(text: string) {
+  draft.value = text
+  await nextTick()
+  grow()
+  box.value?.focus()
+}
+
 function grow() {
   const el = box.value
   if (!el) return
@@ -70,7 +84,7 @@ watch(() => props.centered, () => void settlePosition(), { flush: 'post' })
     <div class="comp-island" :class="{ 'is-busy': props.busy }">
       <span class="island-sheen" aria-hidden="true" />
       <div class="comp-main">
-        <button class="comp-plus" type="button" title="附件与工具暂未开放" disabled>
+        <button v-if="!centered" class="comp-plus" type="button" title="附件与工具暂未开放" disabled>
           <AppIcon name="plus" :size="15" />
         </button>
         <textarea
@@ -78,10 +92,20 @@ watch(() => props.centered, () => void settlePosition(), { flush: 'post' })
           v-model="draft"
           rows="1"
           :disabled="props.disabled"
-          :placeholder="props.busy ? '本次运行进行中，可等待完成或点右侧停止' : '描述现象、贴一段日志，或直接问：这个库有哪些表？'"
+          aria-label="向智能运维助手提问"
+          :placeholder="centered ? '输入问题，或粘贴日志…' : props.busy ? '本次运行进行中，可等待完成或点右侧停止' : '描述现象、贴一段日志，或直接问：这个库有哪些表？'"
           @keydown="onKeydown"
           @input="grow"
         />
+        <div v-if="centered" class="quick-prompts" aria-label="示例问题">
+          <template v-if="!draft.trim()">
+            <button v-for="item in SUGGESTIONS" :key="item.hint" type="button"
+              :title="item.text" :disabled="disabled" @click="fillPrompt(item.text)">
+              <AppIcon :name="item.icon" :size="16" />{{ item.hint }}
+            </button>
+          </template>
+          <span v-else>Enter 发送 · Shift + Enter 换行</span>
+        </div>
         <button
           v-if="props.busy"
           class="comp-send is-stop"
@@ -96,13 +120,13 @@ watch(() => props.centered, () => void settlePosition(), { flush: 'post' })
           class="comp-send"
           type="button"
           title="发送"
-          :disabled="props.disabled"
+          :disabled="props.disabled || !draft.trim()"
           @click="submit"
         >
           <AppIcon name="send" :size="13" />
         </button>
       </div>
-      <div class="comp-foot">
+      <div v-if="!centered" class="comp-foot">
         <span class="comp-agent">
           <AgentOrb :size="16" :state="props.busy ? 'thinking' : 'idle'" />
           <span>智能运维助手</span>
@@ -133,6 +157,7 @@ watch(() => props.centered, () => void settlePosition(), { flush: 'post' })
  * 因而无论窗口多高都不会压住快捷问题。 */
 .composer.is-centered {
   position: static;
+  flex: none;
   margin-bottom: auto;
   padding: 18px 26px 0;
   background: none;
@@ -260,7 +285,7 @@ textarea:disabled {
 .comp-send.is-stop {
   background: rgba(255, 255, 255, 0.06);
   border: 1px solid rgba(229, 134, 127, 0.4);
-  color: #f1a9a3;
+  color: var(--sev);
   box-shadow: none;
 }
 .comp-send.is-stop:hover {
@@ -338,5 +363,57 @@ textarea:disabled {
   .comp-island {
     transition: none;
   }
+}
+.is-centered .comp-island {
+  max-width: 820px;
+  padding: 20px 18px 14px;
+  container-type: inline-size;
+}
+.is-centered .comp-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+.is-centered textarea {
+  grid-column: 1 / -1;
+  width: calc(100% - 12px);
+  margin-inline: 6px;
+  min-height: 58px;
+  font-size: 16px;
+}
+.quick-prompts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  color: var(--txt-3);
+  font-size: 12px;
+}
+.quick-prompts button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--txt-2);
+  font: 500 14px/1.4 var(--font-ui);
+  cursor: pointer;
+}
+.quick-prompts button:hover, .quick-prompts button:focus-visible {
+  background: var(--hover);
+  color: var(--acc);
+}
+.quick-prompts svg { color: var(--acc); }
+.is-centered .comp-send { width: 40px; height: 40px; }
+.is-centered .comp-send:disabled { opacity: .48; }
+@container (max-width: 570px) {
+  .quick-prompts:has(button) { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); }
+  .quick-prompts button { font-size: 12px; gap: 4px; padding: 6px 3px; }
+}
+@container (min-width: 246px) and (max-width: 448px) {
+  .quick-prompts:has(button) { grid-template-columns: 1fr 1fr; }
 }
 </style>

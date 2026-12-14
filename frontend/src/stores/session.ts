@@ -54,7 +54,7 @@ export const useSessionStore = defineStore('session', () => {
   }
 
   function sendUser(text: string) {
-    pushPart({ kind: 'user', who: '值班工程师 · 王工', text })
+    pushPart({ kind: 'user', who: '我', text })
     runStatus.value = 'running'
   }
 

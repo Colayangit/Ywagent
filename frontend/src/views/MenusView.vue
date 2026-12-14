@@ -230,11 +230,11 @@ async function toggleVisible(row: AdminRow, next = !row.visible): Promise<void> 
   font-family: var(--font-mono);
   font-size: 9px;
   letter-spacing: 0.1em;
-  color: #efb95f;
+  color: var(--warn);
 }
 .note strong { font-weight: 620; color: var(--txt); }
 .note p { color: var(--txt-2); flex: 1; min-width: 260px; margin: 0; }
-.note code { font: 10.5px var(--font-mono); color: #efb95f; }
+.note code { font: 10.5px var(--font-mono); color: var(--warn); }
 .muted { color: var(--txt-3); font-size: 11.5px; }
 .ops { display: inline-flex; gap: 6px; }
 .form { display: flex; flex-direction: column; gap: 16px; }

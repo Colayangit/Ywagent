@@ -92,7 +92,7 @@ function pick(index: number) {
   background: rgba(226, 163, 54, 0.08);
   font-family: var(--font-mono);
   font-size: 10.5px;
-  color: #efb95f;
+  color: var(--warn);
 }
 .cd.expired {
   border-color: var(--line);
@@ -181,7 +181,7 @@ function pick(index: number) {
   color: var(--txt-3);
 }
 .row:hover:not(:disabled) .go {
-  color: #efb95f;
+  color: var(--warn);
 }
 .tick {
   flex: none;
@@ -192,7 +192,7 @@ function pick(index: number) {
   height: 22px;
   border-radius: 7px;
   background: rgba(145, 168, 204, 0.16);
-  color: #cdd8e8;
+  color: var(--txt);
 }
 .cand-foot {
   margin-top: 8px;

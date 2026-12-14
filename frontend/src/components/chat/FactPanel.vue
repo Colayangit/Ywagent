@@ -157,7 +157,7 @@ function unitOf(u: string): string {
 }
 .concl.is-sev {
   border-color: rgba(255, 122, 113, 0.34);
-  color: #ff9b93;
+  color: var(--sev);
   background: rgba(255, 90, 80, 0.1);
 }
 .concl.is-sev i {
@@ -165,7 +165,7 @@ function unitOf(u: string): string {
 }
 .concl.is-warn {
   border-color: rgba(226, 163, 54, 0.34);
-  color: #efb95f;
+  color: var(--warn);
   background: rgba(226, 163, 54, 0.1);
 }
 .concl.is-warn i {
@@ -173,7 +173,7 @@ function unitOf(u: string): string {
 }
 .concl.is-ok {
   border-color: rgba(122, 205, 176, 0.3);
-  color: #a4e0cb;
+  color: var(--ok);
   background: rgba(122, 205, 176, 0.08);
 }
 .concl.is-ok i {
@@ -241,13 +241,13 @@ function unitOf(u: string): string {
   background: var(--ok);
 }
 .txt-sev {
-  color: #ff9b93;
+  color: var(--sev);
 }
 .txt-warn {
-  color: #efb95f;
+  color: var(--warn);
 }
 .txt-ok {
-  color: #a4e0cb;
+  color: var(--ok);
 }
 .metric-val {
   color: var(--txt);

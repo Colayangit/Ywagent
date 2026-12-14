@@ -1,4 +1,5 @@
 ﻿<script setup lang="ts">
+import MoreDots from '@/components/ui/MoreDots.vue'
 /* MoreActions：「⋯」溢出操作按钮——低频操作收敛进下拉菜单。
  * 用法：
  *   <MoreActions :actions="[
@@ -106,7 +107,7 @@ async function run(a: MoreAction): Promise<void> {
       aria-label="更多操作"
       @click.stop="toggle"
     >
-      <span class="dots">⋯</span>
+      <MoreDots />
     </button>
     <Teleport to="body">
       <Transition name="more-pop">
@@ -161,11 +162,6 @@ async function run(a: MoreAction): Promise<void> {
   background: var(--raised);
   color: var(--txt);
   border-color: var(--line-hi);
-}
-.dots {
-  font: 700 14px/1 var(--font-ui);
-  letter-spacing: 1px;
-  transform: translateY(-3px);
 }
 .more-pop {
   /* fixed + Teleport：不被表格/抽屉的 overflow 裁剪；层级高于弹窗(120) */

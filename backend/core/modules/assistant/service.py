@@ -156,6 +156,17 @@ class AssistantService:
                 out[key] = val[:4000]
         return out
 
+    def _assert_prompt_template(self, session: Any, ref: str | None) -> None:
+        """提示词模板引用保存时即校验（避免发布时才发现 422）。"""
+        if not ref:
+            return
+        from backend.core.modules.assistant.models import PromptTemplate  # noqa: F401
+
+        if self._resolve_prompt_template(session, ref) is None:
+            raise ApiError("COMMON-0422", details={
+                "reason": "prompt_template_not_found", "ref": ref,
+                "hint": "可清空该引用，或改用提示词口径配置"})
+
     def save_draft(
         self, *, name: str, capability_routes: dict[str, str],
         knowledge_set_ids: list[int], tool_enabled: dict[str, Any],
@@ -179,6 +190,7 @@ class AssistantService:
         routes = _clean_capability_routes(capability_routes)
         _assert_capability_routes(session, routes)
         _assert_unique_name(session, AssistantConfig, name, exclude_id=config_id)
+        self._assert_prompt_template(session, prompt_template_ref)
 
         # None = 旧客户端未提交该字段：更新时保留原策略，新建时取默认值。
         # 提交部分字段时与现有策略合并（不提交的键不回退默认）。

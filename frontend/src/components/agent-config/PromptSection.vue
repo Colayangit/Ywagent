@@ -1,20 +1,23 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import AppIcon from '@/components/icons/AppIcon.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import { useActionConfirm } from '@/composables/useActionConfirm'
 
 const prompts = defineModel<Record<string, string>>({ required: true })
 const ask = useActionConfirm()
+const customOnly = ref(false)
+const count = computed(() => Object.values(prompts.value).filter(v => v.trim()).length)
 const groups = [
   { name: '回答风格', items: [
-    { key: 'composeDialog', label: '日常对话', hint: '寒暄和常识问题的语气与详略' },
-    { key: 'composeQa', label: '知识问答', hint: '如何结合检索结果回答问题' },
-    { key: 'composeReport', label: '运维报告', hint: '故障分析报告的结构与措辞' },
+    { key: 'composeDialog', icon: 'chat', tone: '#5077ec', label: '日常对话', hint: '寒暄和常识问题的语气与详略' },
+    { key: 'composeQa', icon: 'layers', tone: '#8462df', label: '知识问答', hint: '如何结合检索结果回答问题' },
+    { key: 'composeReport', icon: 'doc', tone: '#009b8d', label: '运维报告', hint: '故障分析报告的结构与措辞' },
   ] },
   { name: '高级行为', items: [
-    { key: 'decisionRole', label: '决策角色', hint: '判断用户意图与选择行动的原则' },
-    { key: 'continuationRole', label: '续步判定', hint: '判断证据是否充分、是否继续取证' },
+    { key: 'decisionRole', icon: 'topo', tone: '#cc8230', label: '决策角色', hint: '判断用户意图与选择行动的原则' },
+    { key: 'continuationRole', icon: 'activity', tone: '#4a82c9', label: '续步判定', hint: '判断证据是否充分、是否继续取证' },
   ] },
 ]
 const expanded = ref('')
@@ -35,12 +38,15 @@ function apply() {
 
 <template>
   <div class="prompts">
-    <p class="intro">留空使用内置提示词。自定义内容随草稿保存，发布后生效。输出格式和工具权限保持不变。</p>
+    <div class="pearl-title"><h2>提示词</h2><button type="button" @click="customOnly=!customOnly; expanded=''">{{ customOnly ? '显示全部' : '仅看自定义 · ' + count }}</button></div>
+    <p v-if="customOnly && !count && !expanded" class="intro">暂无自定义提示词</p>
+    <p v-else class="intro">留空使用内置提示词。自定义内容随草稿保存，发布后生效。输出格式和工具权限保持不变。</p>
     <section v-for="group in groups" :key="group.name">
-      <h4>{{ group.name }}</h4>
-      <article v-for="item in group.items" :key="item.key" :class="{ expanded: expanded === item.key }">
+      <h4 v-if="!customOnly">{{ group.name }}</h4>
+      <article v-for="item in group.items" v-show="!customOnly || prompts[item.key]?.trim() || expanded === item.key" :key="item.key" :class="{ expanded: expanded === item.key }">
         <button type="button" class="summary" :aria-expanded="expanded === item.key"
           @click="expanded = expanded === item.key ? '' : item.key">
+          <span class="pearl-glyph" :style="{ '--tone': item.tone }"><AppIcon :name="item.icon" :size="20" /></span>
           <span class="copy">
             <strong>{{ item.label }}</strong>
             <small>{{ expanded === item.key ? item.hint : prompts[item.key]?.trim() || item.hint }}</small>
@@ -87,7 +93,7 @@ small { display: block; margin-top: 4px; white-space: nowrap; overflow: hidden; 
 .badge { border-radius: 6px; background: var(--aw-input); color: var(--aw-muted); font-size: 12px; padding: 4px 8px; }
 .custom { color: var(--aw-focus); background: var(--aw-selected); }
 svg { color: var(--aw-muted); }
-.expanded svg { transform: rotate(180deg); }
+.expanded .summary > svg { transform: rotate(180deg); }
 .editor { padding: 0 18px 14px; }
 textarea { display: block; box-sizing: border-box; width: 100%; padding: 14px; resize: vertical; border: 1px solid var(--aw-border, var(--line)); border-radius: 9px; background: var(--aw-input, var(--panel)); color: var(--aw-text, var(--txt)); font: 14px/1.8 var(--font-ui); }
 .large { height: 48vh; }

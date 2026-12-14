@@ -177,7 +177,7 @@ const empty = computed(
   gap: 4px;
   width: 62px;
   font-size: 10.5px;
-  color: #a4e0cb;
+  color: var(--ok);
 }
 .ev-st i {
   width: 4px;
@@ -186,7 +186,7 @@ const empty = computed(
   background: var(--ok);
 }
 .ev-st.miss {
-  color: #efb95f;
+  color: var(--warn);
 }
 .ev-st.miss i {
   background: var(--warn);

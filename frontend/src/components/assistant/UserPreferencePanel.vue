@@ -6,6 +6,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useToastStore } from '@/stores/toast'
 import BaseTable, { type TableColumn } from '@/components/ui/BaseTable.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
+import AppIcon from '@/components/icons/AppIcon.vue'
 import BaseDrawer from '@/components/ui/BaseDrawer.vue'
 import ErrorState from '@/components/ui/ErrorState.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
@@ -126,7 +127,9 @@ onMounted(load)
         <h3 class="card-title">我的长期偏好</h3>
         <p class="hint">仅在会话开启「长期记忆」时生效。</p>
       </div>
-      <BaseButton @click="open()">新增偏好</BaseButton>
+      <BaseButton type="primary" class="pref-add" @click="open()">
+        <AppIcon name="plus" :size="18" />新增偏好
+      </BaseButton>
     </header>
     <ErrorState v-if="error && !prefs.length" :text="error" @retry="load" />
     <p v-else-if="error" class="err" role="alert">{{ error }}</p>
@@ -177,7 +180,8 @@ onMounted(load)
 }
 .card-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: 16px;
   margin-bottom: 10px;

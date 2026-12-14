@@ -31,7 +31,7 @@ const props = defineProps<{ who: string; text: string }>()
   border: 1px solid rgba(145, 168, 204, 0.3);
   background: linear-gradient(150deg, rgba(145, 168, 204, 0.2), rgba(145, 168, 204, 0.09));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  color: #e9f1ff;
+  color: var(--txt);
   font-size: 13.5px;
   line-height: 1.66;
   white-space: pre-wrap;

@@ -21,7 +21,6 @@ const incident = useIncidentStore()
 const page = ref(1)
 const pageSize = 10
 const statusFilter = ref('')
-const businessFilter = ref('')
 
 /** 与后端 incident/models.py 的真实状态一致（ACTIVE / RECOVERING / RECOVERED / CLOSED / MERGED） */
 const STATUS_OPTIONS = [
@@ -32,16 +31,6 @@ const STATUS_OPTIONS = [
   { value: 'CLOSED', label: '已关闭' },
   { value: 'MERGED', label: '已合并' },
 ]
-
-/** 业务域由真实数据累积得出，不再写死「交易域/库存域/平台域」 */
-const businessCache = ref<string[]>([])
-const businessOptions = computed(() => ['', ...businessCache.value])
-
-function collectBusiness(items: IncidentListItem[]): void {
-  const set = new Set(businessCache.value)
-  for (const it of items) if (it.business) set.add(it.business)
-  businessCache.value = [...set].sort((a, b) => a.localeCompare(b, 'zh-CN'))
-}
 
 function statusTone(s: string): 'ok' | 'warning' | 'critical' | 'neutral' {
   if (['CLOSED', 'RECOVERED'].includes(s)) return 'ok'
@@ -73,16 +62,14 @@ function reviewText(s?: string | null): string {
 function load(): void {
   void incident.loadList({
     status: statusFilter.value || undefined,
-    business: businessFilter.value || undefined,
     page: page.value,
     pageSize,
   }).then(() => {
-    if (incident.list) collectBusiness(incident.list.items)
   })
 }
 
 onMounted(load)
-watch([statusFilter, businessFilter], () => {
+watch([statusFilter], () => {
   page.value = 1
   load()
 })
@@ -135,12 +122,7 @@ function openDetail(row: unknown): void {
         </button>
       </div>
       <span class="filter-sep" />
-      <label class="filter-label">
-        <span>业务域</span>
-        <select v-model="businessFilter" class="filter-select" aria-label="按业务域筛选">
-          <option v-for="b in businessOptions" :key="b" :value="b">{{ b || '全部业务' }}</option>
-        </select>
-      </label>
+
     </template>
 
 
@@ -176,7 +158,7 @@ function openDetail(row: unknown): void {
         />
       </template>
       <template #empty>
-        <EmptyState text="当前筛选下没有事件" hint="把状态切回「全部」，或换一个业务域再试" />
+        <EmptyState text="当前筛选下没有事件" hint="把状态切回「全部」再试" />
       </template>
     </BaseTable>
   </ListPageTemplate>

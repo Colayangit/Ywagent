@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MoreDots from '@/components/ui/MoreDots.vue'
 /* 智能体配置工作台：三栏（对象列表 + 类别导航 / 配置表单 / 只读概览）。
  * 只重构前端展示与交互：仍调用既有接口、字段与顺序——
  * 配置草稿 PUT /assistant/config（全量字段 + expected_revision CAS）、
@@ -9,6 +10,8 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 import { useToastStore } from '@/stores/toast'
 import AgentSidebar, { type AgentNavSection } from '@/components/agent-config/AgentSidebar.vue'
+import AppIcon from '@/components/icons/AppIcon.vue'
+import { isLight, toggleTheme } from '@/composables/usePearlTheme'
 import PromptSection from '@/components/agent-config/PromptSection.vue'
 import PolicySection from '@/components/agent-config/PolicySection.vue'
 import OverviewPanel from '@/components/agent-config/OverviewPanel.vue'
@@ -509,7 +512,7 @@ async function openConfig(id: number): Promise<void> {
   const row = configs.value.find((item) => item.config_id === id)
   if (!row) return
   loadDraft(row)
-  section.value = 'basic'
+  section.value = 'prompts'
   overviewOpen.value = false
   mode.value = 'detail'
 }
@@ -920,7 +923,7 @@ async function toggleToolSet(row: ToolSetDto, nextStatus?: 'ACTIVE' | 'DISABLED'
 </script>
 
 <template>
-  <div class="agent-workspace">
+  <div class="agent-workspace" :class="{ 'pearl-edit': editing && !error }">
     <header v-if="!editing" class="aw-head">
       <div class="aw-head__title">
         <h2 class="aw-title">智能体配置</h2>
@@ -1011,7 +1014,7 @@ async function toggleToolSet(row: ToolSetDto, nextStatus?: 'ACTIVE' | 'DISABLED'
               <span>{{ item.status === 'PUBLISHED' ? '已上架' : '已下架' }}</span>
             </span>
             <details class="aw-card__menu">
-              <summary :aria-label="`${item.name}的更多操作`">•••</summary>
+              <summary :aria-label="`${item.name}的更多操作`"><MoreDots /></summary>
               <div class="aw-card__pop">
                 <button
                   type="button"
@@ -1033,11 +1036,15 @@ async function toggleToolSet(row: ToolSetDto, nextStatus?: 'ACTIVE' | 'DISABLED'
 
       <template v-else>
       <header class="editor-bar">
-        <button type="button" class="aw-back" @click="backToList">← 返回列表</button>
-        <h2>{{ draft.name.trim() || (isNew ? '新建智能体' : '未命名') }}</h2>
+        <button type="button" class="aw-back" @click="backToList">
+          <AppIcon name="arrowLeft" :size="18" />返回列表
+        </button>
+        <h2>智能体配置　/　{{ SECTIONS.find(item => item.key === section)?.label }}</h2>
         <span class="aw-status" :class="`is-${statusTone}`" role="status" :title="statusText">{{ statusText }}</span>
-        <button class="aw-overview-toggle" type="button" @click="overviewOpen = true">配置概览</button>
-        <BaseButton :disabled="!canReset" @click="cancelEdit">取消修改</BaseButton>
+        <button class="pearl-theme icon-btn" type="button" :title="isLight ? '切换深色' : '切换浅色'" @click="toggleTheme">
+          <AppIcon :name="isLight ? 'moon' : 'sun'" :size="18" />
+        </button>
+        <BaseButton v-if="canReset" :disabled="!canReset" @click="cancelEdit">取消修改</BaseButton>
         <BaseButton :loading="saving" :disabled="publishing" @click="saveDraft">保存草稿</BaseButton>
         <BaseButton
           type="primary" :loading="publishing"
@@ -1086,6 +1093,14 @@ async function toggleToolSet(row: ToolSetDto, nextStatus?: 'ACTIVE' | 'DISABLED'
           </div>
 
           <template v-else>
+            <div class="pearl-intro">
+              <i class="pearl-orb" aria-hidden="true"></i>
+              <div>
+                <h1>{{ draft.name.trim() || (isNew ? '新建智能体' : '未命名') }}</h1>
+                <p><span :class="{ live: selected?.status === 'PUBLISHED' }">{{ selected ? labelOf(COMMON_STATUS_LABELS, selected.status) : '新草稿' }}</span>　·　{{ draftToolName || '未关联工具集' }}</p>
+              </div>
+              <button class="aw-overview-toggle" type="button" @click="overviewOpen = true"><AppIcon name="layers" :size="17" />配置概览</button>
+            </div>
             <div v-show="section === 'basic'" class="aw-stack">
               <section class="aw-panel">
                 <h4>基础信息</h4>
@@ -1332,17 +1347,7 @@ async function toggleToolSet(row: ToolSetDto, nextStatus?: 'ACTIVE' | 'DISABLED'
           </template>
         </section>
 
-        <aside class="aw-overview">
-          <OverviewPanel @section="requestSection"
-            :status="selected?.status ?? (isNew ? 'DRAFT' : '')"
-            :revision="selected?.revision ?? null"
-            :knowledge-count="draft.ksIds.length"
-            :rule-name="draftRuleName"
-            :tool-name="draftToolName"
-            :online="activeSummary"
-            :dirty="dirty"
-          />
-        </aside>
+        
       </div>
 
       </template>
@@ -1736,16 +1741,14 @@ async function toggleToolSet(row: ToolSetDto, nextStatus?: 'ACTIVE' | 'DISABLED'
 
 /* ---------- 详情返回条 ---------- */
 .aw-back {
-  height: 32px;
-  padding: 0 10px 0 8px;
-  border: 1px solid var(--aw-border);
-  border-radius: var(--aw-control-radius);
-  background: var(--aw-input);
-  color: var(--aw-text);
-  font: 12.5px var(--font-ui);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  flex: none;
+  white-space: nowrap;
   cursor: pointer;
 }
-.aw-back:hover { border-color: var(--aw-primary); }
 
 /* ---------- 三栏 ---------- */
 .aw-body {

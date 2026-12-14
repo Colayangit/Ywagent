@@ -1,0 +1,163 @@
+/* Shared control states. Semantic labels keep their meaning on both palettes. */
+body.ui-light{--field-edge:#c3cfdd;--action:var(--acc);--off-track:#70879d;--field-bg:#f4f8fc}
+body:not(.ui-light){--field-edge:#36536f;--action:var(--acc);--off-track:#55738f;--field-bg:#0d2137}
+body :is(input,textarea,select,button){font-family:inherit}
+body :is(input,textarea)::placeholder{color:var(--txt-3);opacity:1}
+body :is(button,summary,[href]):focus-visible{outline:2px solid var(--acc);outline-offset:3px}
+body :is(.page,.ui-drawer,.ui-modal,.agent-workspace) :is(.muted,.hint,.help,.note,.field-hint,.total,.page-desc,.ws-side-desc,.aw-note,.pager,.doc-pager,.ui-modal__head p){
+ color:var(--txt-2);font-size:13px;line-height:1.65
+}
+body :is(.app-frame,.ui-modal,.ui-drawer,.action-confirm) .ui-btn{
+ min-height:36px;padding-inline:15px;border-radius:11px;line-height:1.4;font-weight:550;font-size:13px;transition:background .16s,transform .16s,box-shadow .16s
+}
+body .workspace .page .ui-btn:not(.ui-btn--primary,.ui-btn--danger),
+body :is(.ui-modal,.ui-drawer,.action-confirm) .ui-btn:not(.ui-btn--primary,.ui-btn--danger),
+body .page :is(.ghost-btn,.ghost-action){
+ background:var(--field-bg);color:var(--txt);border:1px solid var(--field-edge);box-shadow:0 1px 2px #07174606;border-radius:10px;font-size:13px
+}
+body :is(.workspace,.ui-drawer,.ui-modal,.action-confirm) .ui-btn:not(.ui-btn--primary,.ui-btn--danger):not(:disabled):hover,
+body .page :is(.ghost-btn,.ghost-action):hover{background:var(--raised);color:var(--action);border-color:var(--line-hi)}
+body :is(.app-frame,.ui-modal,.ui-drawer,.action-confirm) .ui-btn.ui-btn--danger,
+body .more-pop button.more-item.is-danger,body .workspace .kb-menu button{color:var(--sev);font-weight:600}
+body :is(.app-frame,.ui-modal,.ui-drawer,.action-confirm) .ui-btn.ui-btn--danger{background:var(--sev-bg);border-color:transparent}
+body .action-confirm footer .ui-btn.ui-btn--danger{background:#b31c38;color:white}
+body :is(.app-frame,.ui-modal,.ui-drawer) .ui-btn:disabled{opacity:.58;box-shadow:none!important;cursor:not-allowed}
+body :is(.app-frame,.ui-modal,.ui-drawer) .ui-switch:not(.is-on) .ui-switch__track{background:var(--off-track)}
+body :is(.app-frame,.ui-modal,.ui-drawer) .ui-switch.is-on .ui-switch__track{background:var(--brand-blue);box-shadow:none}
+body .ui-switch .ui-switch__thumb{background:white}
+body .ui-switch .ui-switch__text{font-size:13px;color:var(--txt-2)}
+body :is(.workspace,.ui-modal,.ui-drawer) .pill{padding:4px 9px;gap:6px;border-radius:8px;font:550 12px/1.45 var(--font-ui);letter-spacing:0;border:none}
+body .pill.ok{color:var(--ok);background:var(--ok-bg)}
+body .pill.sev{color:var(--sev);background:var(--sev-bg)}
+body .pill.warn{color:var(--warn);background:var(--warn-bg)}
+body .pill.na{color:var(--na);background:var(--na-bg)}
+body .pill .dot{background:currentColor;box-shadow:none;width:6px;height:6px}
+body :is(.workspace,.ui-modal,.ui-drawer) :is(.error,.err,.error-text,.field-error,.danger-text,.ui-field__error,.is-danger,.text-danger){color:var(--sev)}
+body :is(.workspace,.ui-modal,.ui-drawer) :is(.success,.ok-text,.is-success,.text-success){color:var(--ok)}
+body :is(.workspace,.ui-drawer,.ui-modal) :is(.warn-text,.warning,.text-warning){color:var(--warn)}
+/* Overflow controls share an exact 32px hit area and a centered SVG. */
+body :is(.workspace,.ui-modal,.ui-drawer) :is(.more-actions .more-btn,.kb-menu summary,.aw-card__menu summary){
+ display:inline-grid;place-items:center;vertical-align:middle;width:32px;height:32px;min-width:32px;
+ border:0;border-radius:10px;padding:0;margin:0;line-height:0;list-style:none;cursor:pointer;
+ background:transparent;color:var(--txt-2);transition:background .15s,color .15s
+}
+body .more-dots{display:block;flex:none}
+body :is(.kb-menu,.aw-card__menu) summary::-webkit-details-marker{display:none}
+body :is(.workspace,.ui-modal,.ui-drawer) :is(.more-actions .more-btn,.kb-menu summary,.aw-card__menu summary):is(:hover,.is-open),
+body .workspace :is(.kb-menu,.aw-card__menu)[open] summary{background:var(--raised);color:var(--action)}
+body .workspace :is(.kb-menu,.aw-card__menu){bottom:12px;right:12px}
+body .more-actions{vertical-align:middle;align-items:center;justify-content:center}
+body .more-pop{min-width:152px;padding:6px;background:var(--panel);box-shadow:var(--e3);border-color:var(--line)}
+body .more-pop .more-item{padding:9px 13px;border-radius:9px;color:var(--txt);font-weight:500}
+body .more-pop .more-item:hover{background:var(--hover);color:var(--action)}
+body .more-pop .more-item.is-danger:hover{color:var(--sev);background:var(--sev-bg)}
+/* Keep filters, table headers and row actions on consistent baselines. */
+body .workspace .page :is(.toolbar,.filters,.filter-bar,.kb-filters){gap:12px;flex-wrap:wrap;margin-bottom:20px}
+body .workspace .page :is(.head-actions,.row-actions,.actions){gap:8px;align-items:center}
+body .workspace .page :is(.stats,.metrics){gap:clamp(20px,4vw,64px);margin:6px 0 22px}
+body .workspace .page .metric-label{font:500 13px/1.6 var(--font-ui);color:var(--txt-2)}
+body .workspace .page .metric-figure{font-size:24px;font-weight:600;color:var(--txt)}
+body .workspace .page>.tabs,body .workspace .page .range-tabs,body .ui-modal .mode{
+ background:var(--panel-2);padding:4px;border:none;border-radius:13px;box-shadow:none;max-width:100%;overflow-x:auto;gap:3px
+}
+body .workspace .page>.tabs{margin-bottom:20px}
+body .workspace .page>.tabs button,body .workspace .page .range-tabs button,body .ui-modal .mode button{
+ background:transparent;border:0;padding:8px 14px;white-space:nowrap;border-radius:10px;font-size:13px;color:var(--txt-2);min-height:32px
+}
+body .workspace .page>.tabs button:is(.active,.is-active,[aria-selected=true]),
+body .workspace .page .range-tabs button.active,body .ui-modal .mode button.active{
+ color:var(--action);background:var(--panel);box-shadow:0 2px 6px #20386c10;font-weight:600
+}
+body :is(.page,.ui-modal,.ui-drawer,.agent-workspace) .ui-table-wrap{border-radius:13px;box-shadow:none;background:transparent;border:0}
+body :is(.page,.ui-modal,.ui-drawer,.agent-workspace) .ui-table-wrap .ui-table thead th{
+ font:600 13px/1.5 var(--font-ui);letter-spacing:0;text-transform:none;white-space:nowrap;
+ color:var(--txt-2);background:var(--panel-2);border:none;padding:12px 15px
+}
+body :is(.page,.ui-modal,.ui-drawer,.agent-workspace) .ui-table-wrap .ui-table tbody td{
+ padding:13px 15px;font-size:14px;line-height:1.55;vertical-align:middle;color:var(--txt);border-color:var(--line);overflow-wrap:anywhere
+}
+body .workspace .ui-table tbody tr:hover td{background:var(--hover)}
+body .ui-table tbody td :is(.mono,.muted,small,.chip,.ks-tag),body .workspace .ui-table-wrap .ui-table td.mono{font-size:12.5px;line-height:1.6;color:var(--txt-2)}
+body .ui-table td :is(.row-actions,.actions),body .ui-table td.action-col>div:not(.more-actions):has(.more-actions){
+ display:flex;flex-wrap:nowrap;align-items:center;justify-content:flex-start;gap:4px;min-height:32px;margin:0
+}
+body .workspace .page .ui-table tbody td .ui-btn:not(.ui-btn--primary,.ui-btn--danger),body :is(.ui-modal,.ui-drawer) table td .ui-btn:not(.ui-btn--primary,.ui-btn--danger){
+ padding:0 8px;min-height:32px;height:32px;background:none;border:0;box-shadow:none;color:var(--action);font-weight:550;font-size:13px
+}
+body .workspace .page .ui-table tbody td .ui-btn:not(.ui-btn--primary,.ui-btn--danger):hover:not(:disabled){background:var(--hover)}
+body .ui-table .action-col{white-space:nowrap}
+body .workspace .page .ui-table .action-col:first-child,body .workspace .page .ui-table th.action-col{padding-inline-start:22px}
+body .page .ui-table .action-col>.more-actions:only-child{margin-left:5px}
+body .workspace .page :is(.pager,.doc-pager){margin-top:18px;font-size:13px;color:var(--txt-2)}
+/* Dialog surfaces and forms */
+body .ui-modal-mask,body .ui-drawer-mask,body dialog.action-confirm::backdrop{background:#10193755;backdrop-filter:blur(5px)}
+body .ui-modal-mask .ui-modal,body .ui-drawer-mask .ui-drawer,body dialog.action-confirm{
+ border:1px solid var(--line);border-radius:22px;box-shadow:0 22px 80px #08112b30,0 3px 12px #08112b0a;background:var(--panel)
+}
+body :is(.ui-modal,.ui-drawer) :is(.ui-modal__head,.ui-drawer__head){padding:23px 26px 17px;gap:15px;background:linear-gradient(125deg,var(--hover),transparent 78%);align-items:center}
+body :is(.ui-modal,.ui-drawer) :is(.ui-modal__head h2,.ui-drawer__title),body .action-confirm h2{font:650 19px/1.45 var(--font-ui);letter-spacing:-.02em;color:var(--txt);overflow-wrap:anywhere}
+body :is(.ui-modal,.ui-drawer) :is(.ui-modal__close,.ui-drawer__close){border:0;border-radius:50%;height:32px;width:32px;display:grid;place-items:center;padding:0;flex:none;color:var(--txt-2);background:var(--hover)}
+body :is(.ui-modal,.ui-drawer) :is(.ui-modal__body,.ui-drawer__body){padding:18px 26px 23px;overscroll-behavior:contain;scrollbar-width:thin}
+body :is(.ui-modal,.ui-drawer) :is(.ui-modal__footer,.ui-drawer__footer){
+ border-top:1px solid var(--line);padding:16px 26px;gap:10px;align-items:center;flex-wrap:wrap
+}
+body :is(.ui-modal__footer,.ui-drawer__footer,.action-confirm footer) .ui-btn{min-height:38px;min-width:76px}
+body dialog.action-confirm{padding:27px}
+body dialog.action-confirm p{font-size:14px;line-height:1.8;color:var(--txt-2)}
+body :is(.ui-drawer,.ui-modal) .form{gap:20px;color:var(--txt);font-size:14px}
+body :is(.ui-drawer,.ui-modal) .form-sec{padding:0;background:none;box-shadow:none;border:0;border-radius:0;gap:16px}
+body :is(.ui-drawer,.ui-modal) .form-sec+.form-sec{padding-top:19px;border-top:1px solid var(--line)}
+body :is(.ui-drawer,.ui-modal) :is(.fs-title,.form-title,.wizard-content h3,.section-title){font:600 15px/1.5 var(--font-ui);color:var(--txt);letter-spacing:0}
+body :is(.ui-drawer,.ui-modal,.page) :is(.grid-2,.form-grid,.form-row){gap:16px}
+body :is(.workspace,.ui-drawer,.ui-modal) :is(.ui-field,.select-field,.field){gap:7px;min-width:0}
+body :is(.workspace,.ui-drawer,.ui-modal) :is(.ui-field__label,.field-label,.select-field>span:first-child,.field>span:first-child,.cap-block-label,.aw-field>span){
+ color:var(--txt);font:550 13px/1.5 var(--font-ui);letter-spacing:0
+}
+body :is(.ui-drawer-mask .ui-drawer,.ui-modal-mask .ui-modal,.workspace .page,.agent-workspace)
+ :is(.ui-field__input,.select-field select,.field select,.form-grid select,.toolbar select,.filters select,.form select,textarea,input[type=text],input[type=password],input[type=search],input[type=number],input[type=url]){
+ font:400 14px/1.5 var(--font-ui);min-height:38px;padding:8px 12px;background:var(--field-bg);border:1px solid var(--field-edge);color:var(--txt);border-radius:11px;box-shadow:none;min-width:0
+}
+body :is(.ui-drawer,.ui-modal,.workspace) :is(select,textarea,input:not([type=checkbox],[type=radio],[type=range])):focus-visible{
+ border-color:var(--acc)!important;box-shadow:0 0 0 3px var(--hover)!important;outline:none
+}
+body :is(.ui-modal,.ui-drawer,.workspace) :is(.ui-field__input--error,[aria-invalid=true]){border-color:var(--sev)!important}
+body :is(.ui-drawer,.ui-modal,.workspace) :is(input,textarea)::placeholder{color:var(--txt-3);opacity:1}
+body :is(.ui-drawer,.ui-modal,.workspace) :is(input[type=radio],input[type=checkbox],input[type=range]){accent-color:var(--brand-blue)}
+body :is(.ui-drawer,.ui-modal) :is(.chip,.chip.clickable,.chip small){font-size:13px;color:var(--txt-2)}
+body :is(.ui-drawer,.ui-modal) .chip.clickable{background:var(--field-bg);padding:7px 12px;border-color:var(--field-edge);border-radius:10px}
+body :is(.ui-drawer,.ui-modal) .chip.clickable.on{background:var(--hover);border-color:var(--acc);color:var(--action)}
+body .ui-modal .datasource-wizard{min-height:0}
+body .datasource-wizard .steps button{border-radius:13px;gap:2px 8px}
+body .datasource-wizard .steps button.active span{color:white;background:var(--brand-blue);border:none}
+body .datasource-wizard .steps b,body .datasource-wizard .copy b{font-size:14px;color:var(--txt);font-weight:600}
+body .datasource-wizard :is(.steps small,.copy small,.note,.wizard-content header p){font-size:12.5px;color:var(--txt-2)}
+body .datasource-wizard .connector-grid button{border-radius:15px;background:var(--field-bg);border:1px solid transparent}
+body .datasource-wizard .connector-grid button:is(:hover,.selected,.active,[aria-pressed=true]){border-color:var(--acc);background:var(--hover)}
+body .datasource-wizard .logo{font-size:14px;color:var(--action);background:var(--panel);box-shadow:var(--e1);border:none}
+body .datasource-wizard :is(.logo--minio,.logo--kingbase){color:var(--sev);background:var(--sev-bg)}
+body .datasource-wizard .logo--http{color:var(--ok);background:var(--ok-bg)}
+body .datasource-wizard .logo--dameng{color:var(--warn);background:var(--warn-bg)}
+body .datasource-wizard .note{border:none;background:var(--hover);border-radius:12px}
+@media(max-width:680px){
+ body :is(.ui-modal,.ui-drawer) :is(.ui-modal__head,.ui-drawer__head,.ui-modal__body,.ui-drawer__body,.ui-modal__footer,.ui-drawer__footer){padding:15px 16px}
+ body :is(.ui-modal,.ui-drawer) :is(.grid-2,.form-grid,.form-row){grid-template-columns:minmax(0,1fr);flex-wrap:wrap;gap:13px}
+ body .workspace .page :is(.toolbar,.filters,.filter-bar){gap:9px}
+ body .page .toolbar .ui-field{max-width:100%}
+ body .ui-modal .datasource-wizard{grid-template-columns:minmax(0,1fr)}
+ body .datasource-wizard .steps{display:flex;gap:2px;padding:0;border:0}
+ body .datasource-wizard .steps button{display:flex;flex-direction:column;gap:6px;align-items:center;justify-content:center;padding:4px}
+ body .datasource-wizard .steps small{display:none}
+ body .datasource-wizard .steps b{font-size:12px}
+}
+
+body .workspace .knowledge .kb-search input[type=search]{padding-left:36px}
+body .workspace .knowledge .kb-search svg{top:50%;transform:translateY(-50%)}
+body .workspace .page .note .note-label,body .workspace .page .note code{font-size:12.5px;color:var(--warn)}
+body .composer .comp-keys,body .composer .agent-route{font:12px/1.5 var(--font-ui);letter-spacing:0;color:var(--txt-3)}
+body .workspace .stream .si-text{font:500 14px/1.5 var(--font-ui);color:var(--txt)}
+body .workspace .chat-main .composer textarea{border:none;background:none;padding:0;box-shadow:none!important}
+body .workspace .page .ui-table thead th{background:var(--panel-2)!important}
+body .workspace .agent-workspace{--aw-danger:var(--sev);--aw-success:var(--ok);--aw-warning:var(--warn)}
+body .workspace .pearl-edit .prompts textarea{padding:14px 16px;line-height:1.8}
+body .workspace .ui-table tbody tr:focus-within td{background:var(--hover)}
+body .workspace .ui-table tbody td .chip{font-family:var(--font-ui)}

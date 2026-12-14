@@ -621,7 +621,7 @@ h2.sec .n {
   border-radius: 10px;
   border: 1px solid rgba(122, 205, 176, 0.26);
   background: rgba(122, 205, 176, 0.08);
-  color: #a4e0cb;
+  color: var(--ok);
   font-size: 11.5px;
 }
 .op-form {

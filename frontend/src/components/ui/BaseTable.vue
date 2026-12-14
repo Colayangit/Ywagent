@@ -38,6 +38,7 @@ function cell(row: unknown, key: string): unknown {
           <th
             v-for="col in columns"
             :key="col.key"
+            :class="{ 'action-col': col.key === 'actions' }"
             :style="{ width: col.width, textAlign: col.align ?? 'left' }"
           >
             {{ col.title }}
@@ -53,7 +54,7 @@ function cell(row: unknown, key: string): unknown {
             <td
               v-for="col in columns"
               :key="col.key"
-              :class="{ mono: col.mono }"
+              :class="{ mono: col.mono, 'action-col': col.key === 'actions' }"
               :style="{ textAlign: col.align ?? 'left' }"
             >
               <slot :name="`cell-${col.key}`" :row="row" :value="cell(row, col.key)">

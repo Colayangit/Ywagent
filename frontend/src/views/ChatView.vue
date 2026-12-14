@@ -235,7 +235,7 @@ async function cancelRun() {
   <div class="chat-shell">
     <section class="chat-main" :class="{ 'is-empty': isEmptyChat }">
       <!-- 轻量状态栏：会话 / 运行状态 / 运行入口各出现一次 -->
-      <header class="chat-top">
+      <header v-if="!isEmptyChat" class="chat-top">
         <div class="ct-title">
           <span class="ct-name" :title="conversationLabel">{{ conversationLabel }}</span>
           <span class="ct-sep" aria-hidden="true" />
@@ -255,7 +255,7 @@ async function cancelRun() {
         </div>
       </header>
 
-      <MessageStream @select-candidate="selectCandidate" @suggest="onSend" @cite="source = $event" />
+      <MessageStream @select-candidate="selectCandidate" @cite="source = $event" />
       <p v-if="error" role="alert" class="chat-error">{{ error }}</p>
       <div v-if="assistantUnavailable" class="chat-unavailable" role="status">
         <span>智能体已下架或尚未发布，对话暂不可用。</span>
@@ -282,7 +282,7 @@ async function cancelRun() {
       <WorkspacePanel @cite="source = $event" @collapse="workHidden = true" />
     </div>
     <button
-      v-if="workHidden"
+      v-if="workHidden && !isEmptyChat"
       class="work-edge"
       type="button"
       :class="{ live: session.runStatus === 'running' }"
@@ -304,7 +304,7 @@ async function cancelRun() {
 }
 
 .chat-main { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.chat-main.is-empty { overflow-y: auto; }
+.chat-main.is-empty { overflow-y: auto; padding-bottom: clamp(20px, 9vh, 110px); }
 .chat-top {
   flex: none; height: 46px; display: flex; align-items: center; justify-content: space-between; gap: 12px;
   padding: 0 18px; border-bottom: 1px solid rgba(187, 188, 203, 0.08);
@@ -367,7 +367,7 @@ async function cancelRun() {
   border: 1px solid rgba(229, 134, 127, 0.3);
   background: rgba(38, 20, 22, 0.9);
   box-shadow: var(--e2);
-  color: #f0a7a1;
+  color: var(--sev);
   font-size: 11.5px;
   text-align: center;
 }

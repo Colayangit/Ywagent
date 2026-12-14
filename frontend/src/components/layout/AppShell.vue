@@ -44,15 +44,7 @@ const userMenuOpen = ref(false)
 const userChip = ref<HTMLElement | null>(null)
 const userPop = ref<HTMLElement | null>(null)
 
-const THEME_KEY = 'ywagent.theme'
-const isLight = ref(document.body.classList.contains('ui-light'))
-
-function toggleTheme(): void {
-  isLight.value = !isLight.value
-  document.body.classList.toggle('ui-light', isLight.value)
-  localStorage.setItem(THEME_KEY, isLight.value ? 'light' : 'dark')
-}
-
+import { isLight, toggleTheme } from '@/composables/usePearlTheme'
 const STORE_KEY = 'ywagent.nav.zone'
 
 /* 工作空间只放“新建对话”；历史会话作为留存日志放进管理中心（系统管理）。 */
@@ -97,6 +89,11 @@ const allItems = [...workspace, ...manageItems]
 const routeName = computed(() => String(route.name ?? ''))
 const routePath = computed(() => route.path)
 const isWorkspaceRoute = computed(() => routePath.value === '/')
+
+const roleText = computed(() => {
+  const codes = (auth.me?.roles ?? []).filter((r) => !String(r).startsWith('MIGRATED_'))
+  return codes.join(' · ') || '管理员'
+})
 const zone = ref<Zone>(isWorkspaceRoute.value ? 'workspace' : 'manage')
 
 const allowedRoutes = ref<Set<string> | null>(null)
@@ -130,7 +127,8 @@ const statusText = computed(() => ({
   failed: '失败',
   canceled: '已取消',
 }[session.runStatus]))
-const isActive = (item: NavItem) => item.routes.includes(routeName.value)
+const isActive = (item: NavItem) =>
+  item.routes.includes(routeName.value) && !(routeName.value === 'chat' && session.sessionId)
 
 function syncThumb(instant = false) {
   const target = navEl.value?.querySelector<HTMLElement>('.nav-item.is-active') ?? null
@@ -375,12 +373,12 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="stage">
-    <div ref="frame" class="app-frame" :class="{ 'is-collapsed': railCollapsed, 'is-mobile-open': mobileOpen }">
+    <div ref="frame" class="app-frame" :class="{ 'is-chat': routeName === 'chat', 'is-collapsed': railCollapsed, 'is-mobile-open': mobileOpen }">
       <span class="frame-sheen" aria-hidden="true" />
 
       <aside class="rail m-rail" aria-label="主导航">
         <div class="rail-brand">
-          <span class="brand-mark" aria-hidden="true"><span class="brand-dot" /></span>
+          <img src="/ops-logo.png" width="40" height="40" class="brand-logo" alt="" />
           <div class="brand-text">
             <div class="brand-name">智能运维助手</div>
             <div class="brand-sub">Pearl Console</div>
@@ -451,14 +449,14 @@ onBeforeUnmount(() => {
             <span>{{ zone === 'workspace' ? '管理中心' : '返回对话' }}</span>
           </button>
           <button type="button" class="zone-toggle theme-toggle" @click="toggleTheme">
-            <AppIcon :name="isLight ? 'brain' : 'activity'" :size="15" />
+            <AppIcon :name="isLight ? 'moon' : 'sun'" :size="15" />
             <span>{{ isLight ? '深色主题' : '浅色主题' }}</span>
           </button>
           <div class="rail-user">
             <span class="avatar">{{ (auth.me?.displayName || auth.me?.username || '管').slice(0, 1) }}</span>
             <span class="meta">
               <span class="nm">{{ auth.me?.displayName || auth.me?.username || '管理员' }}</span>
-              <span class="rl" :title="auth.me?.roles.join(' · ')">{{ auth.me?.roles.join(' · ') || '未分配角色' }}</span>
+              <span class="rl" :title="roleText">{{ roleText }}</span>
             </span>
           </div>
         </div>
@@ -477,7 +475,10 @@ onBeforeUnmount(() => {
             <span class="crumb-current">{{ pageTitle }}</span>
           </div>
           <div class="spacer" />
-          <button type="button" class="cmd-trigger" aria-label="搜索菜单" @click="openPalette">
+          <button class="icon-btn pearl-theme" type="button" :title="isLight ? '切换深色' : '切换浅色'" @click="toggleTheme">
+            <AppIcon :name="isLight ? 'moon' : 'sun'" :size="18" />
+          </button>
+          <button v-if="!isWorkspaceRoute" type="button" class="cmd-trigger" aria-label="搜索菜单" @click="openPalette">
             <AppIcon name="search" :size="14" />
             <span class="cmd-text">搜索菜单</span>
             <span class="kbd">Ctrl K</span>

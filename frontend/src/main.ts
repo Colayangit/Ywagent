@@ -1,13 +1,16 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import App from './App.vue'
+import { isLight } from './composables/usePearlTheme'
 import { router } from './router'
 import './styles/theme.css'
 import './styles/theme-light.css'
 import './styles/pearl.css'
 import './styles/workspace.css'
+import './styles/pearl-next.css'
+import './styles/controls.css'
 
-/* 主题切换（深/浅）：持久化于 localStorage('ywagent.theme')，默认深色。
+/* 主题切换（深/浅）：持久化于 localStorage('ywagent.theme')，默认浅色。
  * 浅色以 body.ui-light 作用域覆盖同一套 token，无需重载页面。
  * URL 预览钩子：?theme=light|dark 覆盖本次（截图/分享用），?token= 注入登录态。 */
 {
@@ -20,9 +23,10 @@ import './styles/workspace.css'
     window.history.replaceState(null, '', `${window.location.pathname}${qs ? '?' + qs : ''}`)
   }
 }
-if (localStorage.getItem('ywagent.theme') === 'light') {
+isLight.value = localStorage.getItem('ywagent.theme') !== 'dark'
+if (isLight.value) {
   document.body.classList.add('ui-light')
 }
 
 const app = createApp(App).use(createPinia()).use(router)
-app.mount('#app')
+void router.isReady().then(() => app.mount('#app'))

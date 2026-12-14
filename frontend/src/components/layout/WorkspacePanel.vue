@@ -480,11 +480,11 @@ const chip = computed(() => ({
 }
 .tag.ok {
   background: rgba(122, 205, 176, 0.1);
-  color: #a4e0cb;
+  color: var(--ok);
 }
 .tag.miss {
   background: rgba(226, 163, 54, 0.1);
-  color: #efb95f;
+  color: var(--warn);
 }
 .kv {
   display: grid;
@@ -599,13 +599,13 @@ const chip = computed(() => ({
 .node-detail { margin: -6px 0 10px; padding: 8px 10px; border-left: 2px solid var(--line); font-size: 12px; color: var(--txt-2); }
 .node-desc { margin-bottom: 4px; }
 .node-st.ok {
-  color: #a4e0cb;
+  color: var(--ok);
 }
 .node-st.run {
-  color: #efb95f;
+  color: var(--warn);
 }
 .node-st.bad {
-  color: #ff9b93;
+  color: var(--sev);
 }
 .node-ms {
   margin-left: auto;

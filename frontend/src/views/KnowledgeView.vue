@@ -1,4 +1,6 @@
 ﻿<script setup lang="ts">
+import { renderMarkdown } from '@/utils/markdown'
+import MoreDots from '@/components/ui/MoreDots.vue'
 /* M3-04 知识库工作台：文档管道状态 / 上传与重试 / 三类失效之一的下架 /
  * 知识库 / 文档 / 知识加工。
  * 后端：core/api/v1/knowledge.py + core/modules/knowledge/service.py */
@@ -7,6 +9,7 @@ import { ApiClientError, snakeToCamel } from '@/api/client'
 import { useToastStore } from '@/stores/toast'
 import BaseTable, { type TableColumn } from '@/components/ui/BaseTable.vue'
 import BaseSwitch from '@/components/ui/BaseSwitch.vue'
+import MoreActions, { type MoreAction } from '@/components/ui/MoreActions.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import { useAuthStore } from '@/stores/auth'
 import AppIcon from '@/components/icons/AppIcon.vue'
@@ -626,8 +629,20 @@ const columns: TableColumn[] = [
   { key: 'ksIds', title: '知识库', width: '180px' },
   { key: 'versionStatus', title: '状态', width: '110px' },
   { key: 'publishedAt', title: '发布时间', width: '170px', mono: true },
-  { key: 'actions', title: '操作', width: '260px' },
+  { key: 'actions', title: '操作', width: '170px' },
 ]
+
+function documentActions(row: KnowledgeDocumentRowDto): MoreAction[] {
+  const busy = actingId.value === row.docVersionId
+  return [
+    { label: '下载原件', disabled: downloadingId.value === row.docVersionId,
+      onClick: () => downloadAttachment(row.docVersionId, row.title) },
+    { label: retryLabel(row), hidden: !canRetry(row), disabled: busy, onClick: () => reprocess(row) },
+    { label: '重新上架', hidden: row.versionStatus !== 'DEPRECATED', disabled: busy, onClick: () => republish(row) },
+    { label: '下架', hidden: row.docStatus !== 'ACTIVE', disabled: busy, danger: true,
+      onClick: () => deprecate(row) },
+  ]
+}
 
 const sourceColumns: TableColumn[] = [
   { key: 'name', title: '名称' },
@@ -1282,7 +1297,7 @@ async function downloadAttachment(docVersionId: number, title?: string): Promise
 </script>
 
 <template>
-  <div class="page page--workspace knowledge">
+  <div class="page page--workspace knowledge" :class="{ 'is-recall': !overview && toolOpen }">
     <header class="page-head">
       <div>
         <button v-if="!overview" class="kb-back" @click="overview = true"><AppIcon name="chevronLeft" :size="15" />知识库</button>
@@ -1314,7 +1329,7 @@ async function downloadAttachment(docVersionId: number, title?: string): Promise
           <small>{{ s.documentCount ?? s.memberCount ?? 0 }} 篇文档{{ s.status === 'DISABLED' ? ' · 已停用' : '' }}</small>
         </button>
         <details v-if="canManage" class="kb-menu" name="knowledge-card-menu">
-          <summary :aria-label="s.name + '的更多操作'">•••</summary>
+          <summary :aria-label="s.name + '的更多操作'"><MoreDots /></summary>
           <button @click="removeKs(s)">删除知识库</button>
         </details></article>
       </div>
@@ -1400,32 +1415,10 @@ async function downloadAttachment(docVersionId: number, title?: string): Promise
             <div class="row-actions">
               <BaseButton v-if="canManage" @click="openChunkConfig(row as KnowledgeDocumentRowDto)">分段</BaseButton>
               <BaseButton v-if="canManage" @click="openCleanResult(row as KnowledgeDocumentRowDto)">清洗</BaseButton>
-              <BaseButton
-                :loading="downloadingId === (row as KnowledgeDocumentRowDto).docVersionId"
-                @click="downloadAttachment((row as KnowledgeDocumentRowDto).docVersionId, (row as KnowledgeDocumentRowDto).title)"
-              >
-                原件
-              </BaseButton>
-              <BaseButton
-                v-if="canManage && canRetry(row as KnowledgeDocumentRowDto)"
-                :loading="actingId === (row as KnowledgeDocumentRowDto).docVersionId"
-                @click="reprocess(row as KnowledgeDocumentRowDto)"
-              >
-                {{ retryLabel(row as KnowledgeDocumentRowDto) }}
-              </BaseButton>
-              <BaseButton
-                v-if="canManage && (row as KnowledgeDocumentRowDto).docStatus === 'ACTIVE'"
-                :loading="actingId === (row as KnowledgeDocumentRowDto).docVersionId"
-                @click="deprecate(row as KnowledgeDocumentRowDto)"
-              >
-                下架
-              </BaseButton>
-              <BaseButton
-                v-if="canManage && (row as KnowledgeDocumentRowDto).versionStatus === 'DEPRECATED'"
-                :loading="actingId === (row as KnowledgeDocumentRowDto).docVersionId"
-                @click="republish(row as KnowledgeDocumentRowDto)"
-              >
-                重新上架
+              <MoreActions v-if="canManage" :actions="documentActions(row as KnowledgeDocumentRowDto)" />
+              <BaseButton v-else :loading="downloadingId === (row as KnowledgeDocumentRowDto).docVersionId"
+                @click="downloadAttachment((row as KnowledgeDocumentRowDto).docVersionId, (row as KnowledgeDocumentRowDto).title)">
+                下载原件
               </BaseButton>
             </div>
           </template>
@@ -1472,7 +1465,9 @@ async function downloadAttachment(docVersionId: number, title?: string): Promise
 
           <p v-if="searchError" class="err" role="alert">{{ searchError }}</p>
 
-          </div><div class="kb-results" aria-live="polite"><h3>召回结果</h3>
+          </div>
+          <div class="kb-results" aria-live="polite">
+          <h3>召回结果</h3>
           <template v-if="searchResult">
             <p class="hint">
               命中 {{ searchResult.total }} 条 · 引用 {{ searchResult.citations.length }} 条
@@ -1482,18 +1477,23 @@ async function downloadAttachment(docVersionId: number, title?: string): Promise
             </p>
             <div v-if="searchResult.citations.length" class="cite-list">
               <article v-for="(c, i) in searchResult.citations" :key="c.chunkId" class="cite">
-                <div class="cite-head">
-                  <b>[{{ i + 1 }}] {{ c.docName }}</b>
-                  <span class="mono">v{{ c.version }} · {{ c.sectionPath || '—' }} · #{{ c.chunkSeq }}</span>
+                <header class="cite-head">
+                  <span class="cite-rank">{{ i + 1 }}</span>
+                  <strong>{{ c.docName }}</strong>
+                  <BaseButton
+                    :loading="downloadingId === c.documentVersionId"
+                    @click="downloadAttachment(c.documentVersionId, c.docName)"
+                  >下载原文</BaseButton>
+                </header>
+                <div class="cite-meta">
+                  <span>版本 {{ c.version }} · 第 {{ c.chunkSeq }} 段</span>
+                  <template v-if="scoreByChunk.has(c.chunkId)">
+                    <span>融合分 <b>{{ scoreByChunk.get(c.chunkId)?.rrfScoreBeforeRerank ?? scoreByChunk.get(c.chunkId)?.rrfScore }}</b></span>
+                    <span v-if="scoreByChunk.get(c.chunkId)?.rerankScore != null">重排分 <b>{{ scoreByChunk.get(c.chunkId)?.rerankScore }}</b></span>
+                  </template>
                 </div>
-                <p v-if="scoreByChunk.has(c.chunkId)" class="mono">融合分 {{ scoreByChunk.get(c.chunkId)?.rrfScoreBeforeRerank ?? scoreByChunk.get(c.chunkId)?.rrfScore }}<span v-if="scoreByChunk.get(c.chunkId)?.rerankScore != null"> · 重排分 {{ scoreByChunk.get(c.chunkId)?.rerankScore }}</span></p>
-                <p class="cite-body">{{ c.snippet }}</p>
-                <BaseButton
-                  :loading="downloadingId === c.documentVersionId"
-                  @click="downloadAttachment(c.documentVersionId, c.docName)"
-                >
-                  下载原文
-                </BaseButton>
+                <p v-if="c.sectionPath" class="cite-path">{{ c.sectionPath }}</p>
+                <div class="cite-body" v-html="renderMarkdown(c.snippet || '')"></div>
               </article>
             </div>
             <EmptyState v-else text="没有命中内容（可换关键词或检查知识库成员）" />
@@ -2244,7 +2244,7 @@ async function downloadAttachment(docVersionId: number, title?: string): Promise
   color: var(--txt);
 }
 .ks-act.danger:hover {
-  color: #ff9b93;
+  color: var(--sev);
   background: rgba(255, 90, 80, 0.1);
 }
 .ks-tag {
@@ -2298,39 +2298,38 @@ async function downloadAttachment(docVersionId: number, title?: string): Promise
   color: var(--txt-2);
   background: rgba(255, 255, 255, 0.025);
 }
-.cite-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 10px;
-}
+.cite-list { display: grid; gap: 14px; min-width: 0; }
 .cite {
-  border: 0;
-  border-bottom: 1px solid var(--border-subtle);
-  border-radius: 0;
-  padding: 12px 0;
-  background: transparent;
+  min-width: 0;
+  padding: clamp(14px, 1.25vw, 21px);
+  border-radius: 14px;
+  background: var(--panel);
+  border: 1px solid var(--line);
 }
-.cite-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
+.cite-head { display: grid; align-items: center; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; }
+.cite-head strong { font-size: 16px; line-height: 1.5; color: var(--txt-strong); }
+.cite-rank {
+  display: grid; place-items: center; width: 26px; height: 26px;
+  background: var(--raised); color: var(--acc); border-radius: 8px; font-weight: 650;
 }
-.cite-head b {
-  font-size: 12.5px;
-  color: var(--txt);
-}
-.cite-body {
-  margin: 7px 0 0;
-  font-size: 12px;
-  line-height: 1.72;
-  color: var(--txt-2);
-  white-space: pre-wrap;
-}
+.cite-meta { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 10px; font-size: 13px; color: var(--txt-2); }
+.cite-meta b { color: var(--acc); font-variant-numeric: tabular-nums; }
+.cite-path { margin: 8px 0 0; font-size: 13px; color: var(--txt-2); line-height: 1.6; }
+.cite-body { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); color: var(--txt); font-size: 15px; line-height: 1.8; }
+.cite-body :deep(:is(p,ul,ol,pre,blockquote,h1,h2,h3,h4)) { margin: 0 0 .55em; font-size: inherit; }
+.cite-body :deep(:last-child) { margin-bottom: 0; }
+.cite-body :deep(:is(ol,ul)) { padding-inline-start: 1.6em; }
+.cite-body :deep(li + li) { margin-top: 5px; }
+.cite-body :deep(pre) { white-space: pre-wrap; }
+.cite-body :deep(a) { color: var(--acc); }
+.cite-body :deep(.md-table-wrap) { overflow-x: auto; border-radius: 9px; border: 1px solid var(--line); }
+.cite-body :deep(table) { width: 100%; border-collapse: collapse; font-size: 14px; line-height: 1.65; }
+.cite-body :deep(:is(th,td)) { min-width: 7em; padding: 9px 12px; text-align: left; vertical-align: top; }
+.cite-body :deep(th) { background: var(--raised); }
+.cite-body :deep(td) { border-top: 1px solid var(--line); }
 .raw-items {
   margin-top: 10px;
-  font-size: 11.5px;
+  font-size: 14px;
   color: var(--txt-3);
 }
 .raw-item {
@@ -3124,7 +3123,7 @@ async function downloadAttachment(docVersionId: number, title?: string): Promise
   font-weight: 600;
 }
 .kb-work, .kb-content { min-width: 0; }
-.kb-test { display: grid; grid-template-columns: minmax(320px, 2fr) minmax(0, 3fr); gap: 18px; }
+.kb-test { display: grid; grid-template-columns: minmax(320px, 2fr) minmax(0, 3fr); gap: 18px; align-items: start; }
 .kb-query, .kb-results { padding: clamp(16px, 1.6vw, 24px); font-size: 13px; }
 .kb-query { display: grid; align-content: start; gap: 16px; }
 .kb-query textarea { resize: vertical; line-height: 1.65; min-height: 128px; }
@@ -3133,8 +3132,26 @@ async function downloadAttachment(docVersionId: number, title?: string): Promise
 .kb-query .ks-chip { padding: 5px 10px; font-size: 12px; }
 .kb-weight { display: grid; gap: 8px; }
 .kb-weight small, .kb-query .ks-label, .kb-query :deep(.ui-field__label) { font-size: 12px; color: var(--txt-2); }
-.kb-results { display: flex; flex-direction: column; gap: 12px; }
+.kb-results { display: flex; flex-direction: column; gap: 12px; line-height: 1.6; }
 .kb-results h3 { margin: 0; }
+.kb-results > .hint { margin: 0; font-size: 13px; color: var(--txt-2); }
+.knowledge.is-recall { overflow-y: auto; }
+.knowledge.is-recall .page-head { margin-bottom: 0; }
+.is-recall .kb-nav { margin-bottom: 12px; padding-bottom: 0; }
+@media (min-width: 1051px) {
+  .is-recall .page-head > div:first-child { display: flex; align-items: center; gap: 14px; }
+  .is-recall .kb-back { margin: 0; flex: none; }
+  .is-recall .page-title { font-size: 22px; overflow-wrap: anywhere; }
+}
+@media (min-width: 1051px) and (min-height: 650px) {
+  .knowledge.is-recall { padding-bottom: 20px; }
+  .is-recall .kb-work { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+  .is-recall .kb-content { flex: 1; min-height: 0; }
+  .kb-test { height: 100%; grid-template-rows: minmax(0, 1fr); }
+  .kb-query, .kb-results { max-height: 100%; overflow-y: auto; scrollbar-width: thin; }
+  .kb-results { height: 100%; }
+  .kb-results > * { flex: none; }
+}
 .kb-empty { flex: 1; display: grid; place-items: center; align-content: center; min-height: 160px; gap: 12px; text-align: center; color: var(--txt-2); }
 .kb-empty svg { color: var(--acc); }
 @media (max-width: 1050px) {

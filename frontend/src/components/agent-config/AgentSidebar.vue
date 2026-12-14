@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 /* 智能体配置工作台 · 左栏：对象列表 + 类别导航。
  * 只做展示与意图上报，数据与选中态由页面（AssistantConfigView）持有。 */
 import StatusTag from '@/components/ui/StatusTag.vue'
@@ -84,6 +84,7 @@ function iconPath(key: string): string {
       <p v-else class="aw-side-hint">暂无配置，点右上「新建配置」。</p>
     </template>
 
+    <div class="pearl-brand"><img src="/ops-logo.png" width="40" height="40" class="brand-logo" alt="" />智能运维助手</div>
     <nav class="aw-side-nav" aria-label="配置类别">
       <template v-for="item in sections" :key="item.key">
         <span v-if="item.group" class="nav-group">{{ item.group }}</span>
