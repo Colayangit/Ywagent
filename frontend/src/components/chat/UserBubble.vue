@@ -1,12 +1,18 @@
 <script setup lang="ts">
-/* 用户消息气泡（右侧）：标签 + 玻璃气泡 */
-const props = defineProps<{ who: string; text: string }>()
+import AppIcon from '@/components/icons/AppIcon.vue'
+const props = defineProps<{ who: string; text: string; attachments?: string[] }>()
 </script>
 
 <template>
   <div class="msg-user fade-in">
     <div class="mu-meta"><span class="who">{{ props.who }}</span></div>
-    <div class="mu-bubble">{{ props.text }}</div>
+    <div v-if="props.text" class="mu-bubble">{{ props.text }}</div>
+    <ul v-if="props.attachments?.length" class="mu-files" aria-label="随消息发送的附件">
+      <li v-for="(name, index) in props.attachments" :key="index" :title="name">
+        <AppIcon name="doc" :size="14" />
+        <span>{{ name }}</span>
+      </li>
+    </ul>
   </div>
 </template>
 
@@ -37,4 +43,30 @@ const props = defineProps<{ who: string; text: string }>()
   white-space: pre-wrap;
   word-break: break-word;
 }
+.mu-files {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  max-width: 100%;
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 0;
+}
+.mu-files li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: min(100%, 320px);
+  padding: 5px 10px;
+  border: 1px solid color-mix(in srgb, var(--acc) 22%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--acc) 7%, transparent);
+  color: var(--txt-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.mu-files svg { color: var(--acc); flex: none; }
+.mu-files span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 </style>

@@ -50,6 +50,7 @@ class SelectCandidateRequest(BaseModel):
 
 
 class AssistantMessageRequest(SendMessageRequest):
+    message: str = Field(min_length=1, max_length=300000)  # 含附件文本（前端抽取后拼入）
     conversation_id: str | None = Field(default=None, min_length=1, max_length=26)
 
 

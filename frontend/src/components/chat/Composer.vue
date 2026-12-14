@@ -6,7 +6,7 @@ import AppIcon from '@/components/icons/AppIcon.vue'
 import AgentOrb from './AgentOrb.vue'
 import { setComposerLift } from '@/composables/motion'
 
-const emit = defineEmits<{ send: [text: string]; stop: [] }>()
+const emit = defineEmits<{ send: [text: string, files: File[], accepted: () => void]; stop: [] }>()
 const props = withDefaults(defineProps<{ disabled?: boolean; busy?: boolean; centered?: boolean }>(), {
   disabled: false,
   busy: false,
@@ -16,19 +16,10 @@ const draft = ref('')
 const box = ref<HTMLTextAreaElement | null>(null)
 const root = ref<HTMLElement | null>(null)
 
-const SUGGESTIONS = [
-  { icon: 'table', text: '这个库有哪些表？', hint: '数据库查询' },
-  { icon: 'alert', text: '最近的未恢复事件有哪些？', hint: '事件中心' },
-  { icon: 'doc', text: '运维手册里怎么处理数据库连接告警？', hint: '知识库检索' },
-  { icon: 'activity', text: '帮我分析当前 Redis 连接数偏高，可能是什么原因？', hint: '根因分析' },
-]
-
-async function fillPrompt(text: string) {
-  draft.value = text
-  await nextTick()
-  grow()
-  box.value?.focus()
-}
+const selectedFiles = ref<File[]>([])
+const fileInput = ref<HTMLInputElement | null>(null)
+const fileError = ref('')
+const accept = '.pdf,.docx,.xlsx,.xlsm,.png,.jpg,.jpeg,.webp,.md,.txt,.html,.htm'
 
 function grow() {
   const el = box.value
@@ -45,18 +36,51 @@ function onKeydown(e: KeyboardEvent) {
   }
 }
 
+function fileIcon(name: string): string {
+  const ext = name.split('.').pop()?.toLowerCase() ?? ''
+  if (ext === 'pdf') return 'doc'
+  if (ext === 'xlsx' || ext === 'xlsm' || ext === 'xls') return 'table'
+  if (ext === 'png' || ext === 'jpg' || ext === 'jpeg' || ext === 'webp') return 'eye'
+  return 'doc'
+}
+
+function shortName(name: string): string {
+  return name.length > 18 ? name.slice(0, 7) + '…' + name.slice(-10) : name
+}
+
 function submit() {
   if (props.disabled) return
   const text = draft.value.trim()
-  if (!text) return
-  emit('send', text)
-  draft.value = ''
-  void nextTick(grow)
+  if (!text && !selectedFiles.value.length) return
+  fileError.value = ''
+  emit('send', text || '请分析我上传的附件', [...selectedFiles.value], () => {
+    draft.value = ''
+    selectedFiles.value = []
+    void nextTick(grow)
+  })
 }
 
-/* 空态时输入岛与欢迎区同处一条居中竖列（见 .composer.is-centered 的流式布局），
- * 这里只负责“新会话 ↔ 首条消息”切换时的位移过渡：
- * 切换前量旧位置，落位后从差值滑回 0，避免输入岛瞬移。 */
+function onFilePick(ev: Event): void {
+  const input = ev.target as HTMLInputElement
+  const warnings = new Set<string>()
+  for (const f of Array.from(input.files ?? [])) {
+    if (!accept.split(',').some(ext => f.name.toLowerCase().endsWith(ext))) warnings.add('文件格式不支持')
+    else if (!f.size) warnings.add('不能添加空文件')
+    else if (f.size > 20 * 1024 * 1024) warnings.add('单个文件不能超过 20 MB')
+    else if (selectedFiles.value.some(x => x.name === f.name && x.size === f.size)) warnings.add('已跳过重复文件')
+    else if (selectedFiles.value.length >= 6) warnings.add('最多添加 6 个文件')
+    else selectedFiles.value.push(f)
+  }
+  fileError.value = [...warnings].join('，')
+  input.value = ''
+  box.value?.focus()
+}
+
+function removeFile(i: number): void {
+  selectedFiles.value.splice(i, 1)
+  fileError.value = ''
+}
+
 let lastTop: number | null = null
 
 function capturePosition() {
@@ -83,29 +107,44 @@ watch(() => props.centered, () => void settlePosition(), { flush: 'post' })
   <div ref="root" class="composer" :class="{ 'is-centered': props.centered }">
     <div class="comp-island" :class="{ 'is-busy': props.busy }">
       <span class="island-sheen" aria-hidden="true" />
+
+      <!-- 附件独立横向滚动，不挤占输入行 -->
+      <div v-if="selectedFiles.length" class="comp-files">
+        <div v-for="(f, i) in selectedFiles" :key="f.name + f.size" class="comp-file" :title="f.name">
+          <button class="comp-file-x" type="button" title="移除" :aria-label="'移除 ' + f.name" :disabled="disabled" @click="removeFile(i)">×</button>
+          <div class="comp-file-icon"><AppIcon :name="fileIcon(f.name)" :size="20" /></div>
+          <div class="comp-file-name" :title="f.name">{{ shortName(f.name) }}</div>
+        </div>
+      </div>
+
+      <p v-if="fileError" role="alert" class="file-error">{{ fileError }}</p>
       <div class="comp-main">
-        <button v-if="!centered" class="comp-plus" type="button" title="附件与工具暂未开放" disabled>
-          <AppIcon name="plus" :size="15" />
-        </button>
         <textarea
           ref="box"
           v-model="draft"
           rows="1"
           :disabled="props.disabled"
           aria-label="向智能运维助手提问"
-          :placeholder="centered ? '输入问题，或粘贴日志…' : props.busy ? '本次运行进行中，可等待完成或点右侧停止' : '描述现象、贴一段日志，或直接问：这个库有哪些表？'"
+          placeholder="输入问题…"
           @keydown="onKeydown"
           @input="grow"
         />
-        <div v-if="centered" class="quick-prompts" aria-label="示例问题">
-          <template v-if="!draft.trim()">
-            <button v-for="item in SUGGESTIONS" :key="item.hint" type="button"
-              :title="item.text" :disabled="disabled" @click="fillPrompt(item.text)">
-              <AppIcon :name="item.icon" :size="16" />{{ item.hint }}
-            </button>
-          </template>
-          <span v-else>Enter 发送 · Shift + Enter 换行</span>
-        </div>
+      </div>
+      <div class="comp-foot">
+        <input ref="fileInput" type="file" multiple hidden :accept="accept" @change="onFilePick" />
+        <button class="comp-plus" type="button" :disabled="disabled"
+          title="添加文件（最多 6 个，每个不超过 20 MB）" @click="fileInput?.click()">
+          <AppIcon name="plus" :size="17" />添加文件
+        </button>
+        <span v-if="!centered" class="comp-agent">
+          <AgentOrb :size="16" :state="props.busy ? 'thinking' : 'idle'" />
+          <span>智能运维助手</span>
+          <span class="agent-route">自动路由</span>
+        </span>
+        <span v-if="!centered" class="comp-keys">
+          <template v-if="props.busy"><i class="busy-dot" />分析运行中 · 可随时停止</template>
+          <template v-else><b>Enter</b>发送<span class="sep">·</span><b>Shift Enter</b>换行</template>
+        </span>
         <button
           v-if="props.busy"
           class="comp-send is-stop"
@@ -120,44 +159,24 @@ watch(() => props.centered, () => void settlePosition(), { flush: 'post' })
           class="comp-send"
           type="button"
           title="发送"
-          :disabled="props.disabled || !draft.trim()"
+          :disabled="props.disabled || (!draft.trim() && !selectedFiles.length)"
           @click="submit"
         >
           <AppIcon name="send" :size="13" />
         </button>
       </div>
-      <div v-if="!centered" class="comp-foot">
-        <span class="comp-agent">
-          <AgentOrb :size="16" :state="props.busy ? 'thinking' : 'idle'" />
-          <span>智能运维助手</span>
-          <span class="agent-route">自动路由</span>
-        </span>
-        <span class="comp-keys">
-          <template v-if="props.busy"><i class="busy-dot" />分析运行中 · 可随时停止</template>
-          <template v-else><b>Enter</b>发送<span class="sep">·</span><b>Shift Enter</b>换行</template>
-        </span>
-      </div>
     </div>
   </div>
 </template>
-
 <style scoped>
 .composer {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
+  position: relative;
+  flex: none;
   z-index: 6;
   padding: 12px 26px 16px;
   pointer-events: none;
-  background: linear-gradient(180deg, rgba(8, 11, 17, 0), rgba(8, 11, 17, 0.72) 46%, rgba(8, 11, 17, 0.92));
 }
-/* 空态：输入岛不再绝对定位上浮，而是与欢迎区排在同一条竖列里，
- * 由 .stream 的 margin-top:auto 与这里的 margin-bottom:auto 平分剩余空间，
- * 因而无论窗口多高都不会压住快捷问题。 */
 .composer.is-centered {
-  position: static;
-  flex: none;
   margin-bottom: auto;
   padding: 18px 26px 0;
   background: none;
@@ -204,30 +223,53 @@ watch(() => props.centered, () => void settlePosition(), { flush: 'post' })
 .comp-island.is-busy {
   border-color: rgba(213, 168, 102, 0.34);
 }
-.comp-main {
-  display: flex;
-  align-items: flex-end;
-  gap: 8px;
-  min-height: 34px;
-}
+.comp-main { padding: 4px 5px 0; }
 .comp-plus {
+  display: inline-flex;
+  align-items: center;
   flex: none;
-  width: 30px;
-  height: 32px;
-  margin-bottom: 2px;
-  display: grid;
-  place-items: center;
-  border: 1px solid rgba(187, 188, 203, 0.14);
-  border-radius: 9px;
-  background: rgba(255, 255, 255, 0.035);
-  color: var(--txt-3);
+  gap: 5px;
+  height: 34px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 17px;
+  background: var(--hover);
+  color: var(--acc);
+  font: 500 13px var(--font-ui);
+  cursor: pointer;
+}
+.comp-plus:hover:not(:disabled) { background: var(--raised); border-color: var(--acc); }
+.file-error { margin: 0 5px 6px; color: var(--sev); font-size: 13px; }
+.comp-files { display: flex; gap: 10px; padding: 0 2px 10px; overflow-x: auto; scrollbar-width: thin; }
+.comp-file {
+  position: relative;
+  flex: none; width: 128px; height: 68px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 6px; padding: 8px 6px;
+  border: 1px solid var(--line); border-radius: 10px;
+  background: var(--panel-2, rgba(255, 255, 255, 0.03));
+  font-size: 11.5px; color: var(--txt-2);
+}
+.comp-file-x {
+  position: absolute; top: 4px; right: 6px;
+  border: 0; background: transparent; color: var(--txt-3);
+  cursor: pointer; font-size: 14px; line-height: 1;
+}
+.comp-file-x:hover { color: var(--txt); }
+.comp-file-icon { color: var(--acc); }
+.comp-file-name {
+  max-width: 112px; text-align: center;
+  overflow: hidden; text-overflow: ellipsis;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  word-break: break-all; line-height: 1.3;
 }
 .comp-plus:disabled {
   opacity: 0.4;
   cursor: not-allowed;
 }
 textarea {
-  flex: 1;
+  display: block;
+  width: 100%;
   min-height: 32px;
   padding: 5px 2px;
   background: none;
@@ -294,11 +336,9 @@ textarea:disabled {
 .comp-foot {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 12px;
   margin-top: 7px;
-  padding: 6px 2px 0;
-  border-top: 1px solid rgba(187, 188, 203, 0.08);
+  padding: 0 2px 2px;
   font-size: 10.5px;
   color: var(--txt-3);
 }
@@ -367,53 +407,19 @@ textarea:disabled {
 .is-centered .comp-island {
   max-width: 820px;
   padding: 20px 18px 14px;
-  container-type: inline-size;
 }
-.is-centered .comp-main {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 12px;
-}
-.is-centered textarea {
-  grid-column: 1 / -1;
-  width: calc(100% - 12px);
-  margin-inline: 6px;
-  min-height: 58px;
-  font-size: 16px;
-}
-.quick-prompts {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-  color: var(--txt-3);
-  font-size: 12px;
-}
-.quick-prompts button {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 8px 10px;
-  border: none;
-  border-radius: 12px;
-  background: transparent;
-  color: var(--txt-2);
-  font: 500 14px/1.4 var(--font-ui);
-  cursor: pointer;
-}
-.quick-prompts button:hover, .quick-prompts button:focus-visible {
-  background: var(--hover);
-  color: var(--acc);
-}
-.quick-prompts svg { color: var(--acc); }
+.comp-keys { margin-left: auto; }
+.comp-foot .comp-send { margin-left: auto; }
+@media (min-width: 901px) { .comp-keys + .comp-send { margin-left: 0; } }
+.is-centered textarea { min-height: 58px; font-size: 16px; }
 .is-centered .comp-send { width: 40px; height: 40px; }
-.is-centered .comp-send:disabled { opacity: .48; }
-@container (max-width: 570px) {
-  .quick-prompts:has(button) { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); }
-  .quick-prompts button { font-size: 12px; gap: 4px; padding: 6px 3px; }
+.comp-send:disabled { opacity: .48; }
+.comp-island { container-type: inline-size; }
+@container (max-width: 540px) {
+  .comp-foot .comp-keys { display: none; }
+  .comp-foot .comp-send { margin-left: auto; }
 }
-@container (min-width: 246px) and (max-width: 448px) {
-  .quick-prompts:has(button) { grid-template-columns: 1fr 1fr; }
+@container (max-width: 345px) {
+  .comp-agent { display: none; }
 }
 </style>

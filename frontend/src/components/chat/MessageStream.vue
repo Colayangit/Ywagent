@@ -50,7 +50,7 @@ watch([() => session.messages.length, lastTextLen, noticeLen], async () => {
       <template v-if="session.messages.length">
         <template v-for="msg in session.messages" :key="msg.id">
           <template v-for="(part, i) in msg.parts" :key="i">
-            <UserBubble v-if="part.kind === 'user'" :who="part.who" :text="part.text" />
+            <UserBubble v-if="part.kind === 'user'" :who="part.who" :text="part.text" :attachments="part.attachments" />
             <ToolLine v-else-if="part.kind === 'tool'" :tool="part.tool" />
             <FactPanel v-else-if="part.kind === 'facts'" :card="part.card" />
             <AiText
@@ -95,7 +95,7 @@ watch([() => session.messages.length, lastTextLen, noticeLen], async () => {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 26px 26px 150px;
+  padding: 26px 26px 10px;
   overscroll-behavior: contain;
 }
 /* 空态：欢迎区与输入岛组成一条居中竖列（输入岛在 ChatView 中紧随其后）。
@@ -173,7 +173,7 @@ watch([() => session.messages.length, lastTextLen, noticeLen], async () => {
   letter-spacing: -.025em;
 }
 @media (max-width: 900px) {
-  .stream { padding: 18px 14px 140px; }
+  .stream { padding: 18px 14px 8px; }
   .welcome { flex-direction: column; gap: 12px; }
   .welcome h1 { font-size: clamp(20px, 5.6vw, 26px); }
 }

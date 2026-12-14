@@ -119,6 +119,7 @@ const currentItem = computed(() =>
   allItems.find((item) => item.to === routePath.value || item.routes.includes(routeName.value)),
 )
 const pageTitle = computed(() => currentItem.value?.label ?? (route.meta.title as string | undefined) ?? '智能运维助手')
+const zoneAction = computed(() => zone.value === 'workspace' ? '管理中心' : '返回对话')
 const groupLabel = computed(() => (zone.value === 'manage' ? '管理中心' : '工作空间'))
 const statusText = computed(() => ({
   idle: '空闲',
@@ -444,9 +445,10 @@ onBeforeUnmount(() => {
         </nav>
 
         <div class="rail-foot">
-          <button v-if="zone === 'manage' || visible(manageItems).length" type="button" class="zone-toggle" @click="setZone(zone === 'workspace' ? 'manage' : 'workspace')">
-            <AppIcon :name="zone === 'workspace' ? 'dashboard' : 'plus'" :size="16" />
-            <span>{{ zone === 'workspace' ? '管理中心' : '返回对话' }}</span>
+          <button v-if="zone === 'manage' || visible(manageItems).length" type="button" class="zone-toggle"
+            :title="zoneAction" :aria-label="zoneAction" @click="setZone(zone === 'workspace' ? 'manage' : 'workspace')">
+            <AppIcon :name="zone === 'workspace' ? 'dashboard' : 'chat'" :size="17" />
+            <span class="nav-label">{{ zoneAction }}</span>
           </button>
           <button type="button" class="zone-toggle theme-toggle" @click="toggleTheme">
             <AppIcon :name="isLight ? 'moon' : 'sun'" :size="15" />
@@ -584,6 +586,11 @@ onBeforeUnmount(() => {
   font-weight: 560;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
   transition: color 0.18s ease, border-color 0.18s ease, background 0.18s ease;
+}
+.app-frame.is-collapsed .rail-foot .zone-toggle {
+  width: 42px;
+  padding: 0;
+  margin-inline: auto;
 }
 .zone-toggle:hover {
   color: var(--txt);

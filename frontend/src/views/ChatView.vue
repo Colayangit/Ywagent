@@ -4,7 +4,7 @@
  * 模式 B 智能诊断：出现节点/事实卡/引用时，工作区 400ms 展开
  * M2-FE-01/03：流式输出 / 事实卡 / 引用 / 候选 / 取消 / 断线续传 */
 import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from 'vue'
-import { makeRequestId, request } from '@/api/client'
+import { makeRequestId, request, requestForm } from '@/api/client'
 import { cancelRun as cancelRunApi, selectCandidateSet } from '@/api/endpoints'
 import type { Citation } from '@/api/types'
 import CitationDetail from '@/components/chat/CitationDetail.vue'
@@ -30,6 +30,8 @@ function isAssistantUnavailable(err: unknown): boolean {
     || ''
   return code === 'AGENT-1421' || (err instanceof Error && err.message.includes('智能体未发布或已下架'))
 }
+
+
 const submitting = ref(false)
 const resuming = ref(false)
 const disconnected = ref(false)
@@ -103,25 +105,45 @@ onUnmounted(() => {
 watch([hasWork, workHidden], () => nextTick(() => syncDock(true)))
 
 const source = ref<Citation | null>(null)
-watch(() => session.sessionId, () => { source.value = null })
+watch(() => session.sessionId, () => {
+  source.value = null
+  error.value = ''
+})
 
-async function onSend(text: string) {
+async function onSend(text: string, files: File[], accepted: () => void) {
+  if (submitting.value || session.runStatus === 'running') return
+  error.value = ''
   if (!useMock) {
-    if (submitting.value || session.runStatus === 'running') return
-    error.value = ''
     submitting.value = true
-    const fresh = !session.sessionId
+    const conversationId = session.sessionId
+    const fresh = !conversationId
     try {
+      let finalMessage = text
+      if (files.length) {
+        const form = new FormData()
+        files.forEach(file => form.append('files', file))
+        const { attachments } = await requestForm<{ attachments: Array<{ name: string; text: string; chars: number }> }>(
+          '/api/v1/conversations/attachments/extract', form)
+        if (session.sessionId !== conversationId) return
+        if (attachments.length !== files.length) throw new Error('附件未全部解析，请减少文件数量后重试')
+        const failed = attachments.find(a => !a.chars || !a.text.trim())
+        if (failed) throw new Error(`未能读取“${failed.name}”的内容，请检查文件或移除后重试`)
+        const block = attachments.map(a => `【附件：${a.name}】\n${a.text}`).join('\n\n')
+        finalMessage = `${text}\n<user_attachments>\n${block}\n</user_attachments>`
+      }
       const result = await request<{ runId: string; conversationId: string }>('/api/v1/assistants/default/messages', {
         method: 'POST',
-        body: { message: text, clientMessageId: makeRequestId(), conversationId: session.sessionId ?? undefined },
+        body: { message: finalMessage, clientMessageId: makeRequestId(), conversationId: session.sessionId ?? undefined },
       })
       if (!result.runId) throw new Error('无法读取运行标识')
+      accepted()
+      if (session.sessionId !== conversationId) return
       session.sessionId = result.conversationId
       if (fresh && !session.conversationTitle) session.conversationTitle = text.trim().slice(0, 40)
-      session.sendUser(text)
+      session.sendUser(text, files.map(file => file.name))
       subscribeRun(result.runId)
     } catch (err) {
+      if (session.sessionId !== conversationId) return
       assistantUnavailable.value = isAssistantUnavailable(err)
       error.value = (err as { code?: string })?.code === 'AUTH-1403'
         ? '当前角色没有对话权限或未获授权使用当前智能体，请联系管理员。'
@@ -134,6 +156,7 @@ async function onSend(text: string) {
   handle?.close()
   session.reset()
   session.sendUser(text)
+  accepted()
   handle = subscribeSse(
     {
       url: '/api/v1/messages/mock/events',
@@ -355,20 +378,16 @@ async function cancelRun() {
 }
 .chat-unavailable-link:hover { text-decoration: underline; }
 .chat-error {
-  position: absolute;
-  left: 50%;
-  bottom: 152px;
-  z-index: 7;
-  transform: translateX(-50%);
-  max-width: min(560px, 80%);
+  flex: none;
+  align-self: center;
+  max-width: min(880px, 90%);
+  overflow-wrap: anywhere;
   margin: 0;
   padding: 7px 14px;
-  border-radius: 999px;
-  border: 1px solid rgba(229, 134, 127, 0.3);
-  background: rgba(38, 20, 22, 0.9);
-  box-shadow: var(--e2);
+  border-radius: 12px;
+  background: var(--sev-bg);
   color: var(--sev);
-  font-size: 11.5px;
+  font-size: 13px;
   text-align: center;
 }
 .work-dock {
@@ -391,6 +410,6 @@ async function cancelRun() {
 
 @media (max-width: 900px) {
   .chat-top { padding: 0 12px; }
-  .chat-error { bottom: 138px; }
+
 }
 </style>

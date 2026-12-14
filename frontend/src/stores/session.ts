@@ -53,8 +53,8 @@ export const useSessionStore = defineStore('session', () => {
     messages.value.push({ id: `msg-${messages.value.length + 1}`, parts: [part] })
   }
 
-  function sendUser(text: string) {
-    pushPart({ kind: 'user', who: '我', text })
+  function sendUser(text: string, attachments: string[] = []) {
+    pushPart({ kind: 'user', who: '我', text, attachments })
     runStatus.value = 'running'
   }
 
@@ -241,8 +241,16 @@ export const useSessionStore = defineStore('session', () => {
     sessionId.value = id
     conversationTitle.value = title
     for (const row of rows) {
-      if (row.role === 'user') pushPart({ kind: 'user', who: '我', text: row.content })
-      else if (row.content) pushPart({ kind: 'ai', text: row.content, streaming: false, citations: row.citations ?? [] })
+      if (row.role === 'user') {
+        // 历史记录沿用发送时的附件封装，只显示文件名，避免正文混入解析文本。
+        const content = row.content || ''
+        const start = content.indexOf('\n<user_attachments>\n【附件：')
+        const text = start < 0 ? content : content.slice(0, start)
+        const attachments = start < 0 ? [] : Array.from(
+          content.slice(start).matchAll(/^【附件：(.+)】\r?$/gm), match => match[1],
+        ).slice(0, 6)
+        pushPart({ kind: 'user', who: '我', text, attachments })
+      } else if (row.content) pushPart({ kind: 'ai', text: row.content, streaming: false, citations: row.citations ?? [] })
     }
   }
 

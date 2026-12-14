@@ -142,7 +142,7 @@ export interface ToolRun {
 }
 
 export type MessagePart =
-  | { kind: 'user'; who: string; text: string }
+  | { kind: 'user'; who: string; text: string; attachments?: string[] }
   | { kind: 'tool'; tool: ToolRun }
   | { kind: 'facts'; card: FactCard }
   | { kind: 'ai'; text: string; streaming: boolean; citations: Citation[]; reasoning?: string; reasoningLive?: boolean }

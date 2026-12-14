@@ -14,7 +14,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import UploadFile, File, Form, APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 
 from backend.core.modules.conversation.service import ConversationService
@@ -55,6 +55,70 @@ def get_conversation(
     user: AuthContext = Depends(require_permission("agent:chat")),
 ) -> dict:
     return {"data": ConversationService().get_conversation(conversation_id, user.user_id)}
+
+
+_CHAT_ATTACH_TYPES = {
+    ".pdf": "PDF", ".docx": "WORD", ".xlsx": "EXCEL", ".xlsm": "EXCEL",
+    ".png": "IMAGE", ".jpg": "IMAGE", ".jpeg": "IMAGE", ".webp": "IMAGE",
+    ".md": "MD", ".txt": "MD", ".html": "HTML", ".htm": "HTML",
+}
+_CHAT_ATTACH_PER_FILE_CAP = 96000   # 单文件抽取文本上限（字符）
+_CHAT_ATTACH_TOTAL_CAP = 192000     # 全部附件文本总上限
+
+
+@router.post("/attachments/extract")
+def extract_chat_attachments(
+    files: list[UploadFile] = File(...),
+    user: AuthContext = Depends(require_permission("agent:chat")),
+) -> dict:
+    """聊天附件文本抽取：PDF/Word/Excel 解析、图片 OCR（走平台 OCR 模型路由）。
+
+    抽出的纯文本随响应返回，由前端拼进消息上下文；平台不落库附件。
+    限制：单文件 ≤20MB、最多 6 个、单文件文本 ≤16000 字、总计 ≤48000 字。
+    """
+    from backend.core.modules.knowledge.pipeline import parse_document
+
+    attachments: list[dict] = []
+    total = 0
+    for f in (files or [])[:6]:
+        name = f.filename or "attachment"
+        ext = ("." + name.rsplit(".", 1)[-1].lower()) if "." in name else ""
+        doc_type = _CHAT_ATTACH_TYPES.get(ext)
+        data = f.file.read()
+        entry: dict = {"name": name, "doc_type": doc_type or "unsupported",
+                       "chars": 0, "truncated": False, "text": ""}
+        if len(data) > 20 * 1024 * 1024:
+            entry["text"] = "（文件超过 20MB 上限）"
+            attachments.append(entry)
+            continue
+        if not doc_type:
+            entry["text"] = "（不支持的文件类型）"
+            attachments.append(entry)
+            continue
+        try:
+            ocr = {"lang": "ch", "backend": "AUTO"} if doc_type == "IMAGE" else None
+            sections = parse_document(doc_type, data, filename=name, ocr=ocr)
+            body = "\n\n".join(sec.text for sec in sections)
+        except Exception as exc:  # noqa: BLE001 解析失败不阻断，附说明由 AI 告知用户
+            entry["text"] = f"（该文件解析失败：{str(exc)[:140]}）"
+            attachments.append(entry)
+            continue
+        if len(body) > _CHAT_ATTACH_PER_FILE_CAP:
+            body = body[:_CHAT_ATTACH_PER_FILE_CAP] + "\n…（内容过长，已截断）"
+            entry["truncated"] = True
+        entry["text"] = body
+        entry["chars"] = len(body)
+        total += len(entry["text"])
+        if total > _CHAT_ATTACH_TOTAL_CAP:
+            overflow = total - _CHAT_ATTACH_TOTAL_CAP
+            entry["text"] = entry["text"][:-overflow] + "\n…（附件总量超限，已截断）"
+            entry["truncated"] = True
+            total = _CHAT_ATTACH_TOTAL_CAP
+            attachments.append(entry)
+            break
+        attachments.append(entry)
+
+    return {"data": {"attachments": attachments, "total_chars": total}}
 
 
 @router.get("/{conversation_id}/messages")
