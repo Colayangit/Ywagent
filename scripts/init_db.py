@@ -7,7 +7,7 @@
      （只支持 PostgreSQL / KingbaseES；MySQL/达梦请先手工建库）
   2. `alembic upgrade head`（迁移目录 `backend/core/migrations`）
   3. 确保 MinIO 桶存在（`OPS_MINIO_BUCKET` 与知识库原件桶 `ops-originals`）
-  4. 调用 `scripts/seed_demo_user.py` 创建管理员（复用其幂等逻辑）
+  4. 创建或更新管理员
 
 用法：
   python scripts/init_db.py --admin-password '强口令'
@@ -215,24 +215,118 @@ def ensure_buckets(strict: bool, dry_run: bool = False) -> None:
 # 4. 管理员
 # --------------------------------------------------------------------------- #
 def seed_admin(username: str, password: str, reset: bool, dry_run: bool = False) -> None:
-    cmd = [
-        sys.executable,
-        str(ROOT / "scripts" / "seed_demo_user.py"),
-        "--username",
-        username,
-        "--password",
-        password,
-    ]
-    if reset:
-        cmd.append("--reset-password")
-    shown = ["******" if part == password else part for part in cmd]
-    print("+", " ".join(shown))
     if dry_run:
+        print(f"[PLAN] 初始化管理员 {username}")
         return
-    code = subprocess.call(cmd, cwd=str(ROOT))
-    if code != 0:
-        print("[FAIL] 创建/重置管理员失败", file=sys.stderr)
-        raise SystemExit(code)
+    from datetime import UTC, datetime
+    from sqlalchemy import select, text  # noqa: E402
+
+    from backend.core.modules.authorization.models import (  # noqa: E402
+        SysRole,
+        SysRolePermission,
+        SysUserRole,
+    )
+    from backend.core.modules.identity.models import SysUser  # noqa: E402
+    from backend.core.modules.identity.service import hash_password  # noqa: E402
+    from backend.shared.common.ids import new_public_id  # noqa: E402
+    from backend.shared.persistence.base import create_engine_and_sessionmaker  # noqa: E402
+    from backend.shared.security.permissions import ALL_PERMISSIONS  # noqa: E402
+
+    ROLE_CODE = "ADMIN"
+    ROLE_NAME = "平台管理员"
+    if len(password) < 8:
+        print("密码至少 8 位", file=sys.stderr)
+        raise SystemExit(2)
+
+    _, sessionmaker = create_engine_and_sessionmaker()
+    now = datetime.now(UTC)
+    with sessionmaker() as session, session.begin():
+        user = session.execute(
+            select(SysUser).where(SysUser.username == username)
+        ).scalar_one_or_none()
+        if user is None:
+            user = SysUser(
+                username=username,
+                password_hash=hash_password(password),
+                display_name="本地管理员",
+                status="ACTIVE",
+                perm_version=1,
+                created_at=now, created_by="seed-demo",
+                updated_at=now, updated_by="seed-demo",
+            )
+            session.add(user)
+            session.flush()
+            created = True
+        else:
+            created = False
+            if reset:
+                user.password_hash = hash_password(password)
+                user.status = "ACTIVE"
+                user.perm_version = int(user.perm_version or 1) + 1
+                user.updated_at = now
+                user.updated_by = "seed-demo"
+                session.execute(text(
+                    "UPDATE public.sys_session SET revoked_at = :now "
+                    "WHERE user_id = :uid AND revoked_at IS NULL"
+                ), {"now": now, "uid": user.sys_user_id})
+
+        role = session.execute(
+            select(SysRole).where(SysRole.code == ROLE_CODE)
+        ).scalar_one_or_none()
+        if role is None:
+            role = SysRole(
+                public_id=new_public_id(),
+                code=ROLE_CODE,
+                name=ROLE_NAME,
+                description="本地开发/联调账号角色",
+                is_builtin=True,
+                status="ACTIVE",
+                revision=1,
+                created_at=now, created_by="seed-demo",
+                updated_at=now, updated_by="seed-demo",
+            )
+            session.add(role)
+            session.flush()
+
+            from backend.core.modules.authorization.models import ResourceGrant
+            from backend.core.modules.authorization.service import SERVICE_GRANT_TYPES
+
+            for dim, kind in SERVICE_GRANT_TYPES:
+                session.add(ResourceGrant(subject_type="ROLE", subject_id=role.role_id,
+                                          grant_dim=dim, resource_type=kind,
+                                          resource_id=None, created_by="seed-demo",
+                                          updated_by="seed-demo"))
+
+        link = session.execute(
+            select(SysUserRole).where(
+                SysUserRole.user_id == user.sys_user_id,
+                SysUserRole.role_id == role.role_id,
+            )
+        ).scalar_one_or_none()
+        if link is None:
+            session.add(SysUserRole(user_id=user.sys_user_id, role_id=role.role_id))
+
+        granted = 0
+        existing = {
+            row[0]
+            for row in session.execute(
+                select(SysRolePermission.permission_code).where(
+                    SysRolePermission.role_id == role.role_id
+                )
+            )
+        }
+        for perm in ALL_PERMISSIONS:
+            if perm.value not in existing:
+                session.add(SysRolePermission(
+                    role_id=role.role_id, permission_code=perm.value))
+                granted += 1
+
+        user_id, role_id, perm_version = (
+            user.sys_user_id, role.role_id, user.perm_version)
+
+    print(f"{'created' if created else 'updated'} user={username} "
+          f"user_id={user_id} role={ROLE_CODE}({role_id}) "
+          f"perm_version={perm_version} granted={granted}")
 
 
 # --------------------------------------------------------------------------- #
@@ -321,7 +415,7 @@ def main(argv: list[str] | None = None) -> int:
     elif not args.skip_admin:
         print("管理员口令沿用传入值，未回显。")
     print("下一步：")
-    print("  1) python scripts/deploy.py check --env-file <env>   # 复核连通性与迁移版本")
+    print("  1) python -m alembic current   # 复核连通性与迁移版本")
     print("  2) systemctl restart ywops-api ywops-worker         # 或直接启动 API/Worker")
     print("  3) 浏览器登录后修改管理员口令")
     return 0

@@ -1,4 +1,4 @@
-# Local dev stack controller (Windows PowerShell 5.1)
+﻿# Local dev stack controller (Windows PowerShell 5.1)
 #
 # Usage:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/stack_ctl.ps1 -Action start
@@ -8,24 +8,67 @@
 #
 # Default start is hidden: services run in background, no console window is left
 # on the desktop, and nothing stays behind after a service dies.
-# -Visible opens one window per service; that window closes itself when the
-# service exits (run_*.ps1 no longer waits for Enter unless -Pause is passed).
+# -Visible opens one window per service.
 #
 # Logs: _api.log / _web.log / _worker.log in the repo root.
-# ASCII only on purpose: PowerShell 5.1 reads BOM-less scripts as GBK.
 
 param(
     [ValidateSet('start', 'stop', 'status')] [string]$Action = 'start',
+    [ValidateSet('api','web','worker','beat')] [string]$Component,
     [switch]$Visible
 )
 
 $ErrorActionPreference = 'SilentlyContinue'
 $root = Split-Path -Parent $PSScriptRoot
 # 端口与 OPS_* 配置：读项目根 .env（环境变量优先）
-. (Join-Path $PSScriptRoot "load_dotenv.ps1")
-$ApiPort  = if ($DotEnv["API_PORT"])  { [int]$DotEnv["API_PORT"] }  else { 8000 }
-$WebPort = if ($DotEnv["WEB_PORT"]) { [int]$DotEnv["WEB_PORT"] } else { 5173 }
+# Configuration — 读取项目根 .env（单一配置入口；环境变量优先）
 
+if (-not $DotEnv) {
+    $script:DotEnv = @{}
+    $envFile = Join-Path $PSScriptRoot "..\.env"
+    if (Test-Path $envFile) {
+        foreach ($line in Get-Content $envFile -Encoding UTF8) {
+            $t = $line.Trim()
+            if (-not $t -or $t.StartsWith("#")) { continue }
+            $eq = $t.IndexOf("=")
+            if ($eq -lt 1) { continue }
+            $k = $t.Substring(0, $eq).Trim()
+            $v = $t.Substring($eq + 1).Trim().Trim('"').Trim("'")
+            $script:DotEnv[$k] = $v
+            # 环境变量优先：进程里已有的不覆盖
+            if (-not [System.Environment]::GetEnvironmentVariable($k, "Process")) {
+                [System.Environment]::SetEnvironmentVariable($k, $v, "Process")
+            }
+        }
+    }
+}
+$ApiPort = if ($env:API_PORT) { [int]$env:API_PORT }  else { 8000 }
+$WebPort = if ($env:WEB_PORT) { [int]$env:WEB_PORT } else { 5173 }
+
+
+if ($Component) {
+    Set-Location $root
+    $ErrorActionPreference = 'Continue'
+    $logDir = if ($env:YW_LOG_DIR) { $env:YW_LOG_DIR } else { $root }
+    New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+    $log = Join-Path $logDir "_$Component.log"
+    $exe = 'python'
+    $queues = 'q.ingest,q.episode,q.diagnosis,q.document,q.graph,q.metric,q.outbound,q.report,q.risk,q.maintenance,q.task,q.task.long'
+    switch ($Component) {
+        'api' { $params = @('-m','uvicorn','--factory','backend.app:create_app','--host','0.0.0.0','--port',$ApiPort) }
+        'web' {
+            Set-Location frontend
+            $env:VITE_USE_MOCK = 'false'
+            $env:VITE_API_TARGET = "http://127.0.0.1:$ApiPort"
+            $exe = '.\node_modules\.bin\vite.cmd'
+            $params = @('--host','0.0.0.0','--port',$WebPort,'--strictPort')
+        }
+        'worker' { $params = @('-m','celery','-A','backend.worker','worker','-Q',$queues,'--pool=solo','--loglevel=info','-n','ywops-worker@local') }
+        'beat' { $params = @('-m','celery','-A','backend.worker','beat','--loglevel=info','--schedule',(Join-Path $logDir '_celerybeat-schedule')) }
+    }
+    & $exe @params 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $log
+    exit $LASTEXITCODE
+}
 
 function Get-PortOwnerId([int[]]$Ports) {
     Get-NetTCPConnection -LocalPort $Ports -State Listen -ErrorAction SilentlyContinue |
@@ -44,7 +87,7 @@ function Get-BeatProcess {
 
 function Get-WrapperProcess {
     Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -and $_.CommandLine -match 'run_(api|web|worker|beat)_local\.ps1' }
+        Where-Object { $_.CommandLine -and $_.CommandLine -match 'stack_ctl\.ps1.*-Component (api|web|worker|beat)' }
 }
 
 function Stop-Stack {
@@ -87,22 +130,21 @@ function Show-Status {
     Write-Output ("wrappers: {0}" -f $(if ($wrappers) { ($wrappers | ForEach-Object { $_.ProcessId }) -join ',' } else { 'none' }))
 }
 
-function Start-Component($name, $scriptName) {
-    $file = Join-Path $PSScriptRoot $scriptName
+function Start-Component($name) {
+    $file = $PSCommandPath
     if (-not (Test-Path $file)) {
         Write-Output ("[{0}] missing launcher: {1}" -f $name, $file)
         return
     }
     if ($Visible) {
-        # Visible window; run_*.ps1 exits as soon as the service exits, so the window goes away.
-        $psArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $file))
+        $psArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $file), '-Component', $name)
         Start-Process -FilePath 'powershell.exe' -ArgumentList $psArgs -WorkingDirectory $root | Out-Null
         Write-Output ("[{0}] started (visible window)" -f $name)
     } else {
         # Detached background process: no console window is created and the service
         # does not belong to the launcher's console, so it survives the launcher exiting
         # and leaves nothing behind once it dies.
-        $cmdLine = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "{0}"' -f $file
+        $cmdLine = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "{0}" -Component {1}' -f $file, $name
         $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
             CommandLine      = $cmdLine
             CurrentDirectory = $root
@@ -152,13 +194,13 @@ switch ($Action) {
 
         # API first. The Vite dev server proxies /api to 127.0.0.1:8000, and a browser
         # tab left open at :5173 would otherwise log ECONNREFUSED until uvicorn listens.
-        Start-Component 'api' 'run_api_local.ps1'
+        Start-Component 'api'
         Write-Output "waiting for api /healthz (up to 90s)..."
         $apiOk = Wait-Api 90
 
-        Start-Component 'web' 'run_web_local.ps1'
-        Start-Component 'worker' 'run_worker_local.ps1'
-        Start-Component 'beat' 'run_beat_local.ps1'
+        Start-Component 'web'
+        Start-Component 'worker'
+        Start-Component 'beat'
 
         $webOk = Wait-Port 5173 60
 
@@ -171,7 +213,7 @@ switch ($Action) {
         Write-Output ""
         Write-Output "Logs:  _api.log / _web.log / _worker.log / _beat.log (repo root)"
         Write-Output "Mode:  $(if ($Visible) { 'visible windows, each closes when its service exits' } else { 'hidden background, no window left behind' })"
-        Write-Output "Stop:  cmd /c scripts\stop_stack.bat"
+        Write-Output "Stop:  powershell -File scripts/stack_ctl.ps1 -Action stop"
         if (-not $apiOk -or -not $webOk) { exit 1 }
     }
 }

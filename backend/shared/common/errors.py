@@ -1,7 +1,7 @@
 """错误码注册表与 ApiError 异常族（README §4.6、07 §1.3/§8）。
 
 唯一来源是仓库根 `contracts/schemas/errors.yaml`；`backend/shared/common/error_codes.py`
-由 `scripts/gen_error_codes.py` 生成（M0-SH-02），运行期直接读常量，避免解析 YAML
+由 `tests/gen_error_codes.py` 生成（M0-SH-02），运行期直接读常量，避免解析 YAML
 和拼写漂移。未注册的码直接抛 ValueError，防止散落自造码。
 信封固定 {code, message, details, request_id}。
 

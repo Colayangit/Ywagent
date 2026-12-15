@@ -80,8 +80,8 @@ def resolve_artifact(arch: str) -> tuple[str, Path]:
     raise ApiError("COMMON-0422", details={
         "reason": "probe_binary_missing", "arch": arch,
         "expected": f"{native} 或 {runtime}",
-        "hint": "Linux 构建机：bash scripts/build_probe.sh；"
-                "任意机器（含 Windows）：python scripts/build_probe_runtime.py "
+        "hint": "Linux 构建机：bash probe/packaging/build.sh；"
+                "任意机器（含 Windows）：python probe/packaging/build_runtime.py "
                 f"--arch {arch}",
     })
 

@@ -1,7 +1,7 @@
 """错误码常量（由 contracts/schemas/errors.yaml 生成，勿手改）。
 
-生成：python scripts/gen_error_codes.py
-校验：python scripts/gen_error_codes.py --check（scripts/run_local_checks.py 已接入）
+生成：python tests/gen_error_codes.py
+校验：python tests/gen_error_codes.py --check
 """
 
 from __future__ import annotations

@@ -2,7 +2,7 @@
 
 覆盖：
 - `backend/shared/common/error_codes.py` 与 `contracts/schemas/errors.yaml` 逐项一致
-  （生成文件不手改，`scripts/gen_error_codes.py --check` 同一口径）；
+  （生成文件不手改，`tests/gen_error_codes.py --check` 同一口径）；
 - 注册表：HTTP 码带状态，原因码（http: null，如 DIAG-1101）不能作为 HTTP 错误抛出；
 - 信封固定四字段，`request_id` 取当前上下文（07 §1.3 / §8）；
 - `OPS_ERRORS_YAML` 覆盖仍可用（联调/测试替换）；

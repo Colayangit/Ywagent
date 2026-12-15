@@ -1,6 +1,6 @@
 """契约与日志单测（M0-CI-04 / M0-SH-03）。
 
-覆盖 scripts/check_contracts.py 主逻辑（错误码扫描、双 Schema、modules 横向依赖）
+覆盖 tests/check_contracts.py 主逻辑（错误码扫描、双 Schema、modules 横向依赖）
 与 backend/shared/common/logging.py 脱敏（密码/Bearer/DSN/手机号/身份证）与
 JSON 结构化字段。
 """
@@ -14,7 +14,7 @@ import pytest
 
 from backend.shared.common.logging import JsonFormatter, get_request_id, redact, request_id_var
 
-CONTRACTS = __import__("pathlib").Path(__file__).resolve().parent.parent / "scripts" / "check_contracts.py"
+CONTRACTS = __import__("pathlib").Path(__file__).resolve().parent.parent / "tests" / "check_contracts.py"
 import sys
 
 sys.path.insert(0, str(CONTRACTS.parent))

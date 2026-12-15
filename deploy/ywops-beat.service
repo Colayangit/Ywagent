@@ -1,6 +1,5 @@
 [Unit]
 Description=Ywagent Celery beat (scheduled scans: lease_recover / outbox / metric / probe)
-Documentation=file:/opt/ywops/docs/部署指南.md
 After=network-online.target redis.service
 Wants=network-online.target
 

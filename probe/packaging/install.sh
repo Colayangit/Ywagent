@@ -32,7 +32,7 @@ if [ "$(id -u)" -ne 0 ]; then
     exit 1
 fi
 if [ -z "${RUNTIME_TAR}" ] && [ ! -f "${BINARY}" ]; then
-    echo "探针二进制不存在: ${BINARY}（先执行 scripts/build_probe.sh 或 scripts/build_probe_runtime.py）" >&2
+    echo "探针二进制不存在: ${BINARY}（先执行 probe/packaging/build.sh 或 probe/packaging/build_runtime.py）" >&2
     exit 1
 fi
 if [ -n "${RUNTIME_TAR}" ] && [ ! -f "${RUNTIME_TAR}" ]; then

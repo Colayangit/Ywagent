@@ -1,7 +1,7 @@
 name: ywops
 # 仅依赖组件；应用本身用 systemd 跑（见 deploy/ywops-*.service）。
 # Neo4j 是可选组件：默认不启动，需要时加 `--profile graph`（或直接在前面加 --profile graph）。
-# 所有端口/口令都可用环境变量覆盖，默认值与 docs/部署指南.md 一致：
+# 所有端口/口令都可用环境变量覆盖：
 #   YWOPS_REDIS_PORT / YWOPS_MINIO_PORT / YWOPS_MINIO_CONSOLE_PORT
 #   YWOPS_NEO4J_HTTP_PORT / YWOPS_NEO4J_BOLT_PORT / YWOPS_MILVUS_PORT
 #   YWOPS_MINIO_USER / YWOPS_MINIO_PASSWORD / YWOPS_NEO4J_PASSWORD

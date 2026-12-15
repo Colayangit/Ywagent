@@ -228,7 +228,7 @@ class ModelGateway:
                     params=dict(config.params_json or {}),
                 )
 
-        # 环境变量兜底（部署一条命令可配；见 scripts/seed_model_provider.py）
+        # 环境变量兜底（部署一条命令可配）
         base_url = self._settings.llm_base_url
         model_name = getattr(self._settings, "llm_model", None)
         if base_url and model_name:

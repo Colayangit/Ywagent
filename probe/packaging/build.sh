@@ -20,8 +20,7 @@ PY
         --paths . --clean --noconfirm run_probe_build.py
     rm -f run_probe_build.py
     rm -rf build "ywprobe-${target_arch}.spec"
-    mv "dist/ywprobe-${target_arch}" "${OUT}/ywprobe-${target_arch}" 2>/dev/null \
-        || mv "dist/ywprobe-${target_arch}.exe" "${OUT}/ywprobe-${target_arch}.exe"
+
 }
 
 summarize() {

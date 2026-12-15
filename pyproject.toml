@@ -22,10 +22,10 @@ dependencies = [
     "orjson>=3.10",
     "httpx>=0.27",
     "PyYAML>=6.0",
-    "argon2-cffi>=23.1",      # 密码哈希 Argon2id（TECH_STACK.md §2 已登记）
-    "PyJWT>=2.8",             # 访问令牌 JWT HS256（TECH_STACK.md §2 已登记）
+    "argon2-cffi>=23.1",      # 密码哈希 Argon2id
+    "PyJWT>=2.8",             # 访问令牌 JWT HS256
     "cryptography>=42.0",     # credential AES-256-GCM（已在依赖树，显式声明）
-    "jsonschema>=4.21",       # 诊断规则双 Schema 校验（TECH_STACK.md §2 已登记）
+    "jsonschema>=4.21",       # 诊断规则双 Schema 校验
     "minio>=7.2",             # 对象存储 SDK（02 §6.3 大对象；OPS_MINIO_* 已配置）
     "neo4j>=5.0",             # Neo4j Python driver（图谱唯一通道，TECH_STACK.md §2 已登记）
     "jieba>=0.42",            # 中文分词（chunk_term/关键词通道预分词，TECH_STACK.md 已登记 M2-KN）
@@ -99,7 +99,7 @@ source_modules = ["backend.core.modules"]
 forbidden_modules = ["backend.core.modules"]
 ignore_imports = [
     # 跨模块唯一合法路径：from backend.core.modules.Y.service import YService
-    # （同模块内部 import 不受本契约约束，见 scripts/check_contracts.py 同名检查）
+    # （同模块内部 import 不受本契约约束，见 tests/check_contracts.py 同名检查）
     # M0-ID/AU：identity/authorization 经 audit 模块 recorder 记审计（03 §19 同事务/独立事务口径）
     "backend.core.modules.identity.service -> backend.core.modules.audit.service",
     "backend.core.modules.identity.service -> backend.core.modules.authorization.service",

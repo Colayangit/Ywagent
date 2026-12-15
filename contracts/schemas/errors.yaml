@@ -1,6 +1,6 @@
 # 错误码注册表（唯一来源；07 §8 为其文字版）
 # 规则：{域}-{4位}；0xxx 仅 COMMON 域使用且后三位 = HTTP；业务码从 1xxx 起；HTTP 以本表为准。
-# backend/shared/common/errors.py 启动时加载本文件；代码中出现的码必须已注册（scripts/check_contracts.py）。
+# backend/shared/common/errors.py 启动时加载本文件；代码中出现的码必须已注册（tests/check_contracts.py）。
 version: 1
 codes:
   COMMON-0400: {http: 400, name: bad_request, message: 参数错误}

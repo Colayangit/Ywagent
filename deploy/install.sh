@@ -10,7 +10,7 @@
 #        → 安装 systemd 与 nginx → 构建前端 → 健康检查
 #
 # 幂等：重复执行安全；已存在的 .env 默认保留（--force-env 才重写）。
-# 回滚：见脚本结尾输出或 docs/部署指南.md「升级与回滚」。
+# 回滚：见脚本结尾输出。
 # 本脚本不开启 TLS；内网 HTTP 直接用，公网请在 nginx 上另配证书。
 # =============================================================================
 set -Eeuo pipefail
@@ -531,7 +531,7 @@ print_summary() {
 配置：      ${APP_DIR}/.env
 日志：      ${APP_DIR}/logs/{api,worker,beat}.log
 服务：      systemctl status ywops-api ywops-worker ywops-beat
-自检：      ${APP_DIR}/.venv/bin/python scripts/deploy.py check
+自检：      ${APP_DIR}/.venv/bin/python -m alembic current
 重启：      systemctl restart ywops-api ywops-worker ywops-beat
 
 回滚：
