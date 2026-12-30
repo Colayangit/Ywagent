@@ -827,7 +827,7 @@ const currentStep = computed(() => {
       <div class="actions">
         <label class="filter">
           <span class="label">状态</span>
-          <select v-model="statusFilter" @change="page = 1; loadBuilds()">
+          <select v-model="statusFilter" class="filter-select filter-select--status" @change="page = 1; loadBuilds()">
             <option value="">全部</option>
             <option value="BUILDING">构建中</option>
             <option value="READY">就绪</option>
@@ -880,6 +880,7 @@ const currentStep = computed(() => {
           <span class="label">构建</span>
           <select
             :value="graph?.buildId ?? ''"
+            class="filter-select filter-select--build"
             @change="loadGraph(Number(($event.target as HTMLSelectElement).value) || undefined)"
           >
             <option value="">活动版本</option>
@@ -1138,21 +1139,37 @@ const currentStep = computed(() => {
   flex-wrap: wrap;
 }
 .filter {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
+  min-width: 0;
 }
 .label {
   font-size: 12px;
   color: var(--txt-2);
 }
-.filter select {
-  padding: 5px 8px;
-  border-radius: 6px;
-  border: 1px solid var(--line);
-  background: var(--panel-2);
-  color: var(--txt);
+.page .filter select.filter-select--status { width: 98px; }
+.page .filter select.filter-select--build { width: 132px; }
+.page .filter select {
+  width: auto;
+  min-width: 0;
+  height: 36px;
+  min-height: 36px;
+  line-height: normal;
+  padding: 0 30px 0 12px;
+  text-align: left;
   font-size: 12.5px;
+  font-weight: 400;
+  border-radius: 10px;
+  border: 1px solid var(--field-edge, var(--line));
+  background-color: var(--field-bg, var(--panel-2));
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none' stroke='%238d97a9' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+  color: var(--txt);
 }
 .hint {
   font-size: 12px;

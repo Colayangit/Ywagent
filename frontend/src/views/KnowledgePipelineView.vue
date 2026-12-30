@@ -673,7 +673,7 @@ function gotoKnowledge(): void {
 </script>
 
 <template>
-  <div class="page page--workspace knowledge-pipeline">
+  <div class="page knowledge-pipeline">
     <header class="page-head">
       <div>
         <div class="page-kicker">KNOWLEDGE PIPELINE</div>

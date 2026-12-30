@@ -1738,10 +1738,15 @@ async function runQuick(): Promise<void> {
   color: var(--txt);
 }
 .icon-btn {
-  width: 26px;
+  min-width: 26px;
+  width: auto;
   height: 26px;
-  display: grid;
-  place-items: center;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  line-height: 1;
   border-radius: 7px;
   border: 1px solid var(--line);
   background: transparent;
@@ -1767,6 +1772,10 @@ async function runQuick(): Promise<void> {
   display: flex;
   align-items: center;
   gap: 6px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
 }
 .sample {
   min-height: 120px;
