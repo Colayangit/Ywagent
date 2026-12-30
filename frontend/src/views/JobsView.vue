@@ -2,7 +2,7 @@
 /* 任务中心：操作人列 + 删除/批量删除（M4-56 中文化 + 用户反馈迭代）
  * 列：操作人/类型/状态/队列/创建时间/操作；任务号收进详情不占列。
  * 删除仅 PENDING/终态可删（RUNNING/UNKNOWN 后端 JOB-1411 拒绝）。 */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import ListPageTemplate from '@/views/templates/ListPageTemplate.vue'
 import BaseTable, { type TableColumn } from '@/components/ui/BaseTable.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
@@ -22,6 +22,28 @@ const pageSize = 10
 const actingId = ref('')
 const actionError = ref('')
 const actionOk = ref('')
+
+/* 操作提示显示 4 秒后自动消失；新操作/刷新/切换视图时重置计时。 */
+let actionMsgTimer: ReturnType<typeof setTimeout> | undefined
+const ACTION_MSG_TTL_MS = 4000
+function showOk(text: string): void {
+  actionError.value = ''
+  actionOk.value = text
+  if (actionMsgTimer) clearTimeout(actionMsgTimer)
+  actionMsgTimer = setTimeout(() => { actionOk.value = '' }, ACTION_MSG_TTL_MS)
+}
+function showErr(text: string): void {
+  actionOk.value = ''
+  actionError.value = text
+  if (actionMsgTimer) clearTimeout(actionMsgTimer)
+  actionMsgTimer = setTimeout(() => { actionError.value = '' }, ACTION_MSG_TTL_MS)
+}
+function clearActionMsg(): void {
+  if (actionMsgTimer) clearTimeout(actionMsgTimer)
+  actionOk.value = ''
+  actionError.value = ''
+}
+onBeforeUnmount(() => { if (actionMsgTimer) clearTimeout(actionMsgTimer) })
 
 /* 批量选择 */
 const selected = ref<Set<number>>(new Set())
@@ -59,7 +81,20 @@ const showDeleted = ref(false)
 
 function load(): void {
   selected.value = new Set()
+  clearActionMsg()
   void store.load(page.value, showDeleted.value)
+}
+
+/** 操作后刷新：若当前页已空但仍有数据（删掉最后一页的唯一一条），回退到最后一页。 */
+async function reloadAfterAction(): Promise<void> {
+  await store.load(page.value, showDeleted.value)
+  if (store.jobs.length === 0 && store.total > 0) {
+    const lastPage = Math.max(1, Math.ceil(store.total / pageSize))
+    if (lastPage !== page.value) {
+      page.value = lastPage
+      await store.load(lastPage, showDeleted.value)
+    }
+  }
 }
 onMounted(load)
 
@@ -74,22 +109,21 @@ const rowId = (row: unknown): string => String((row as JobDto).jobId ?? '')
 
 async function act(id: string, kind: 'retry' | 'cancel' | 'delete' | 'restore'): Promise<void> {
   actingId.value = id
-  actionError.value = ''
-  actionOk.value = ''
+  clearActionMsg()
   try {
     if (kind === 'retry') await store.retry(id)
     else if (kind === 'cancel') await store.cancel(id)
     else if (kind === 'restore') {
       await store.restore(id)
-      actionOk.value = '已恢复'
+      showOk('已恢复')
     } else {
       await store.remove(id)
       selected.value.delete(Number(id))
-      actionOk.value = '已删除'
+      showOk('已删除')
     }
-    await store.load(page.value, showDeleted.value)
+    await reloadAfterAction()
   } catch (e) {
-    actionError.value = e instanceof Error ? e.message : '操作失败'
+    showErr(e instanceof Error ? e.message : '操作失败')
   } finally {
     actingId.value = ''
   }
@@ -100,18 +134,17 @@ const batchBusy = ref(false)
 async function batchDelete(): Promise<void> {
   if (!hasSelection.value) return
   batchBusy.value = true
-  actionError.value = ''
-  actionOk.value = ''
+  clearActionMsg()
   try {
     const out = await store.removeBatch(selectedIds.value)
     const rej = out.rejected?.length ?? 0
-    actionOk.value = rej
+    showOk(rej
       ? `已删除 ${out.deleted.length} 条，${rej} 条不可删（RUNNING/UNKNOWN 需先处理）`
-      : `已删除 ${out.deleted.length} 条任务`
+      : `已删除 ${out.deleted.length} 条任务`)
     selected.value = new Set()
-    await store.load(page.value, showDeleted.value)
+    await reloadAfterAction()
   } catch (e) {
-    actionError.value = e instanceof Error ? e.message : '批量删除失败'
+    showErr(e instanceof Error ? e.message : '批量删除失败')
   } finally {
     batchBusy.value = false
   }
@@ -185,9 +218,10 @@ function operatorName(v: unknown): string {
     </template>
 
     <ErrorState v-if="store.error" :text="store.error" @retry="load" />
-    <p v-else-if="actionError" class="act-msg act-error" role="alert">{{ actionError }}</p>
-    <p v-else-if="actionOk" class="act-msg act-ok">{{ actionOk }}</p>
-    <BaseTable v-else :columns="columns" :rows="store.jobs" row-key="publicId" :loading="store.loading" min-width="980px">
+    <template v-else>
+      <p v-if="actionError" class="act-msg act-error" role="alert">{{ actionError }}</p>
+      <p v-if="actionOk" class="act-msg act-ok" role="status">{{ actionOk }}</p>
+      <BaseTable :columns="columns" :rows="store.jobs" row-key="publicId" :loading="store.loading" min-width="980px">
       <template #cell-select="{ row }">
         <input
           v-if="!showDeleted"
@@ -261,7 +295,8 @@ function operatorName(v: unknown): string {
       <template #empty>
         <EmptyState :text="showDeleted ? '没有已删除的任务' : '暂无任务记录'" />
       </template>
-    </BaseTable>
+      </BaseTable>
+    </template>
   </ListPageTemplate>
 </template>
 
