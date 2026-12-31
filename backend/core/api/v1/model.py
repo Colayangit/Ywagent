@@ -229,6 +229,20 @@ def update_quota(
     return {"data": _run()}
 
 
+@router.get("/model-subjects")
+def list_subjects(
+    _user: AuthContext = Depends(require_permission("model:read")),  # noqa: B008
+) -> dict:
+    """配额/用量页的主体标识候选：用户（user_id）与应用（app_ref，分组）。"""
+    @transactional()
+    def _run() -> dict:
+        from backend.shared.persistence.base import current_session
+
+        return _svc.list_subjects(current_session())
+
+    return {"data": _run()}
+
+
 @router.get("/model-usage")
 def model_usage(
     subject_type: str = Query(pattern=_SUBJECT_PATTERN),

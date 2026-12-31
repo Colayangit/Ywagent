@@ -321,20 +321,31 @@ class ModelCatalogService:
                 "resource": "model_provider", "provider_id": provider_id})
         api_key = self._api_key(session, row)
         ok, detail, latency = _http_models(row.base_url, api_key)
+        models_unsupported = not ok and detail in ("HTTP 404", "HTTP 405")
+        if models_unsupported:
+            detail = (f"未提供模型清单接口（{detail}）；自定义服务（如自建 rerank）可忽略，"
+                      "保存后到「模型」页手填模型名并点「测试连接」验证")
         record(session, event_code="model_provider_tested",
                subject_type="USER", subject_id=operator,
                object_type="MODEL_PROVIDER", object_id=str(provider_id),
                result="SUCCESS" if ok else "FAILED",
-               detail={"ok": ok, "detail": detail, "latency_ms": latency},
+               detail={"ok": ok, "detail": detail, "latency_ms": latency,
+                       "models_unsupported": models_unsupported},
                created_by=operator)
         return {"provider_id": int(provider_id), "ok": ok,
-                "detail": detail, "latency_ms": latency}
+                "detail": detail, "latency_ms": latency,
+                "models_unsupported": models_unsupported}
 
     def test_params(self, *, base_url: str, api_key: str | None,
                     operator: str = "system") -> dict[str, Any]:
         url = _normalize_base_url(base_url)
         ok, detail, latency = _http_models(url, api_key)
-        return {"base_url": url, "ok": ok, "detail": detail, "latency_ms": latency}
+        models_unsupported = not ok and detail in ("HTTP 404", "HTTP 405")
+        if models_unsupported:
+            detail = (f"未提供模型清单接口（{detail}）；自定义服务（如自建 rerank）可忽略，"
+                      "保存后到「模型」页手填模型名并点「测试连接」验证")
+        return {"base_url": url, "ok": ok, "detail": detail, "latency_ms": latency,
+                "models_unsupported": models_unsupported}
 
     def list_remote_models(
         self, session: Any, provider_id: int, capability: str | None = None,

@@ -40,6 +40,7 @@ const loading = ref(false)
 const error = ref('')
 
 const columns: TableColumn[] = [
+  { key: 'userId', title: '用户 ID', width: '90px', mono: true },
   { key: 'username', title: '用户名', width: '160px', mono: true },
   { key: 'displayName', title: '显示名', width: '150px' },
   { key: 'orgName', title: '组织', width: '160px' },

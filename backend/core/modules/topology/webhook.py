@@ -153,7 +153,8 @@ class GraphWebhookService:
         gateway = ModelGateway()
         result = gateway.chat(
             [{"role": "user", "content": prompt}],
-            max_tokens=4096, temperature=0)
+            max_tokens=4096, temperature=0,
+            usage_ctx={"app_ref": "topology_webhook"})
         content = str(result.get("content") or "").strip()
         def _parse_json_objects(text: str) -> list[dict]:
             """提取文本里所有平衡的 JSON 对象（思考型模型：答案在思考文本之后）。"""

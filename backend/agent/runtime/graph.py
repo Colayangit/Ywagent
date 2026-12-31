@@ -136,6 +136,7 @@ class RunContext:
     resolved_candidate: dict[str, Any] | None = None   # 候选选择带入的已解析对象
     run_token: str = ""
     perm_version: int = 0               # 建 run 时的 perm_version（CONTEXT_REUSE 复用校验）
+    user_id: int | None = None          # 发起用户（模型调用计量归因 usage_log.user_id）
     state: dict[str, Any] = field(default_factory=dict)  # citations/text/fact_card/candidates...
     pending_candidates: bool = False    # rca 对象不唯一 → candidates.ready，本 run 正常结束
 
@@ -277,7 +278,8 @@ class ComposeNode:
                 active_messages = list(messages)
                 for continuation_round in range(4):
                     finish_reason: str | None = None
-                    async for event in trace(active_messages, route_key=route_key):
+                    async for event in trace(active_messages, route_key=route_key,
+                                             usage_ctx={"user_id": ctx.user_id}):
                         if await ctx.check_cancel():
                             raise Cancelled()
                         event_type = event.get("type")
@@ -315,7 +317,9 @@ class ComposeNode:
                             "不要重复已经输出的内容，不要重新开头或另起客套话；直接续写到完整结束。")},
                     ]
             else:
-                async for kind, delta in gateway.chat_stream_parts(messages, route_key=route_key):
+                async for kind, delta in gateway.chat_stream_parts(
+                        messages, route_key=route_key,
+                        usage_ctx={"user_id": ctx.user_id}):
                     if await ctx.check_cancel():   # 流内协作取消检查点（04 §11 RUNNING → CANCELED）
                         raise Cancelled()
                     if kind == "reasoning":
@@ -393,7 +397,8 @@ class ComposeNode:
             pieces: list[str] = []
             try:
                 async for kind, delta in gateway.chat_stream_parts(
-                        messages, route_key=route_key):
+                        messages, route_key=route_key,
+                        usage_ctx={"user_id": ctx.user_id}):
                     if await ctx.check_cancel():
                         raise Cancelled()
                     if kind == "reasoning":
@@ -2101,7 +2106,8 @@ class ArtifactGenerateNode:
         if callable(trace):
             try:
                 async for event in trace(
-                        messages, route_key=route_key, max_tokens=max_tokens):
+                        messages, route_key=route_key, max_tokens=max_tokens,
+                        usage_ctx={"user_id": ctx.user_id}):
                     if await ctx.check_cancel():
                         raise Cancelled()
                     if isinstance(event, str):
@@ -2150,7 +2156,8 @@ class ArtifactGenerateNode:
 
             try:
                 stream = gateway.chat_stream(
-                    messages, route_key=route_key, max_tokens=max_tokens)
+                    messages, route_key=route_key, max_tokens=max_tokens,
+                    usage_ctx={"user_id": ctx.user_id})
                 async for delta in stream:
                     if await ctx.check_cancel():
                         raise Cancelled()
@@ -2165,7 +2172,8 @@ class ArtifactGenerateNode:
                 # 兼容不接收 max_tokens 的旧网关/测试替身
                 pieces = []
                 finish_reason = None
-                stream = gateway.chat_stream(messages, route_key=route_key)
+                stream = gateway.chat_stream(messages, route_key=route_key,
+                                             usage_ctx={"user_id": ctx.user_id})
                 async for delta in stream:
                     if await ctx.check_cancel():
                         raise Cancelled()
@@ -2877,7 +2885,8 @@ class PlanExecuteNode:
                                 for e in evidence)
             async for delta in gateway.chat_stream(
                     messages, route_key=chat_route,
-                    max_tokens=4096 if artifact_step else 256):
+                    max_tokens=4096 if artifact_step else 256,
+                    usage_ctx={"user_id": ctx.user_id}):
                 pieces.append(delta)
             return "".join(pieces)
 

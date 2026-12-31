@@ -2138,7 +2138,8 @@ class KnowledgeService:
             from backend.core.modules.knowledge.pipeline import resolve_embed_route
 
             _embed, collection = resolve_embed_route()
-        vector = ModelGateway().embed([text_body])[0]
+        vector = ModelGateway().embed(
+            [text_body], usage_ctx={"app_ref": "knowledge_search"})[0]
         MilvusVectorStore(collection).upsert([VectorRecord(
             chunk_id=int(chunk_id),
             doc_id=int(version.document_id),

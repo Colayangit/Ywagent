@@ -151,6 +151,34 @@ class ModelGateway:
     def _breaker(self, config_id: int) -> _BreakerState:
         return self._breakers.setdefault(config_id, _BreakerState())
 
+    def _quota_begin(self, usage_ctx: dict[str, Any] | None,
+                     estimated_tokens: int = 0):
+        """按 usage_ctx 做统一配额检查并占用并发位；无主体/无配额/已检查时返回 None。"""
+        if not usage_ctx:
+            return None
+        from backend.core.modules.model.service import ModelQuotaService
+
+        try:
+            with self._session() as session:
+                return ModelQuotaService().begin_usage(
+                    session, usage_ctx, estimated_tokens=estimated_tokens)
+        except Exception as exc:  # noqa: BLE001 —— 仅配额拒绝向上抛，其余不阻断
+            from backend.shared.common.errors import ApiError
+            if isinstance(exc, ApiError) and exc.code == "MODEL-1403":
+                raise
+            return None
+
+    @staticmethod
+    def _quota_end(quota: Any) -> None:
+        if not quota:
+            return
+        from backend.core.modules.model.service import ModelQuotaService
+
+        try:
+            ModelQuotaService.end_usage(quota)
+        except Exception:  # noqa: BLE001
+            pass
+
     # ---- 路由解析（02 §7.2） ----
     def resolve(self, capability: str, route_key: str | None = None) -> ResolvedRoute:
         """DB model_route 精确匹配 > 平台默认（route_key NULL），priority 大者优先；
@@ -278,7 +306,21 @@ class ModelGateway:
         """OpenAI 兼容 POST {base_url}/chat/completions → {content, usage, model}。
 
         usage_ctx（M4-03）：{user_id, app_ref, api_key_id} 计量归属，不进入上游 payload。
+        入口按 usage_ctx 做统一配额检查与并发占用；拒绝时抛 MODEL-1403。
         """
+        estimated = _estimate_messages_tokens(messages) + int(
+            kw.get("max_tokens") or getattr(self._settings, "llm_max_tokens_default", 2048))
+        quota = self._quota_begin(usage_ctx, estimated)
+        try:
+            return self._chat_impl(messages, route_key=route_key,
+                                   usage_ctx=usage_ctx, **kw)
+        finally:
+            self._quota_end(quota)
+
+    def _chat_impl(
+        self, messages: list[dict], *, route_key: str | None = None,
+        usage_ctx: dict[str, Any] | None = None, **kw: Any,
+    ) -> dict:
         route = self.resolve(CAPABILITY_CHAT, route_key)
         started = time.monotonic()
         payload: dict[str, Any] = {"model": route.model_name, "messages": messages}
@@ -322,7 +364,21 @@ class ModelGateway:
 
         思考型模型（qwen3.6 等）的推理增量以 reasoning_content 下发，
         本方法原样透传，由调用方决定展示策略；usage 落库语义同 chat_stream。
+        入口按 usage_ctx 做统一配额检查与并发占用（流结束/异常/中断时释放）。
         """
+        estimated = _estimate_messages_tokens(messages) + int(
+            kw.get("max_tokens") or getattr(self._settings, "llm_max_tokens_default", 2048))
+        quota = self._quota_begin(usage_ctx, estimated)
+        try:
+            yield from self._chat_stream_parts_impl(
+                messages, route_key=route_key, usage_ctx=usage_ctx, **kw)
+        finally:
+            self._quota_end(quota)
+
+    def _chat_stream_parts_impl(
+        self, messages: list[dict], *, route_key: str | None = None,
+        usage_ctx: dict[str, Any] | None = None, **kw: Any,
+    ) -> Iterator[tuple[str, str]]:
         route = self.resolve(CAPABILITY_CHAT, route_key)
         started = time.monotonic()
         payload: dict[str, Any] = {
@@ -444,12 +500,23 @@ class ModelGateway:
         )
         self._breaker_success(route)
 
-    def embed(self, texts: list[str], *, route_key: str | None = None) -> list[list[float]]:
+    def embed(self, texts: list[str], *, route_key: str | None = None,
+              usage_ctx: dict[str, Any] | None = None) -> list[list[float]]:
         """OpenAI 兼容 POST {base_url}/embeddings {model, input} → 向量列表。
 
         上游对单次 `input` 条数有上限（百炼/MaaS 常见 10~25，超出直接 400
         `batch size is invalid`），因此按 `embed_batch_size` 分批调用并顺序拼回。
+        入口按 usage_ctx 做统一配额检查与并发占用。
         """
+        estimated = sum(_estimate_tokens(t) for t in texts)
+        quota = self._quota_begin(usage_ctx, estimated)
+        try:
+            return self._embed_impl(texts, route_key=route_key, usage_ctx=usage_ctx)
+        finally:
+            self._quota_end(quota)
+
+    def _embed_impl(self, texts: list[str], *, route_key: str | None = None,
+                    usage_ctx: dict[str, Any] | None = None) -> list[list[float]]:
         route = self.resolve(CAPABILITY_EMBEDDING, route_key)
         if not texts:
             return []
@@ -473,19 +540,35 @@ class ModelGateway:
                 elif prompt_tokens is not None:
                     prompt_tokens += int(used)
         except ApiError:
-            self._record_usage(route, CAPABILITY_EMBEDDING, None, None, started, True, failed=True)
+            self._record_usage(route, CAPABILITY_EMBEDDING, None, None, started, True,
+                               failed=True, usage_ctx=usage_ctx)
             raise
         self._record_usage(
             route, CAPABILITY_EMBEDDING,
             prompt_tokens, None, started, estimated=prompt_tokens is None,
+            usage_ctx=usage_ctx,
         )
         return vectors
 
     def rerank(
         self, query: str, documents: list[str], *, route_key: str | None = None, top_n: int | None = None,
+        usage_ctx: dict[str, Any] | None = None,
     ) -> list[dict]:
         """Rerank 无 OpenAI 兼容标准：优先 Cohere/Jina 风格 {base_url}/rerank；
-        上游 404/405 时回退同域百炼/DashScope 原生 rerank 端点（见 _dashscope_rerank_url）。"""
+        上游 404/405 时回退同域百炼/DashScope 原生 rerank 端点（见 _dashscope_rerank_url）。
+        入口按 usage_ctx 做统一配额检查与并发占用。"""
+        estimated = _estimate_tokens(query) + sum(_estimate_tokens(d) for d in documents)
+        quota = self._quota_begin(usage_ctx, estimated)
+        try:
+            return self._rerank_impl(query, documents, route_key=route_key,
+                                     top_n=top_n, usage_ctx=usage_ctx)
+        finally:
+            self._quota_end(quota)
+
+    def _rerank_impl(
+        self, query: str, documents: list[str], *, route_key: str | None = None, top_n: int | None = None,
+        usage_ctx: dict[str, Any] | None = None,
+    ) -> list[dict]:
         route = self.resolve(CAPABILITY_RERANK, route_key)
         if top_n is None and route.params.get("top_n") is not None:
             # 模型级默认 top_n（M4-43）：仅在调用方未指定时生效
@@ -494,7 +577,7 @@ class ModelGateway:
         try:
             try:
                 body = self._post(
-                    route, "/rerank",
+                    route, _rerank_path(route),
                     _rerank_payload("cohere", route.model_name, query, documents, top_n))
             except ApiError as exc:
                 if exc.code != ERR_UNAVAILABLE or exc.details.get("status") not in (404, 405):
@@ -504,12 +587,13 @@ class ModelGateway:
                     _rerank_payload("dashscope", route.model_name, query, documents, top_n),
                     op="rerank-dashscope")
         except ApiError:
-            self._record_usage(route, CAPABILITY_RERANK, None, None, started, True, failed=True)
+            self._record_usage(route, CAPABILITY_RERANK, None, None, started, True,
+                               failed=True, usage_ctx=usage_ctx)
             raise
         self._record_usage(
             route, CAPABILITY_RERANK,
             _estimate_tokens(query) + sum(_estimate_tokens(d) for d in documents), None,
-            started, estimated=True,
+            started, estimated=True, usage_ctx=usage_ctx,
         )
         results = _rerank_results(body, documents)
         results.sort(key=lambda r: r["score"], reverse=True)
@@ -1042,7 +1126,7 @@ def probe_route(
             top_n = min(max(1, int(route.params.get("top_n") or 2)), len(documents))
             try:
                 body = gateway._post(
-                    route, "/rerank",
+                    route, _rerank_path(route),
                     _rerank_payload("cohere", route.model_name, query, documents, top_n))
             except ApiError as exc:
                 if exc.code != ERR_UNAVAILABLE or exc.details.get("status") not in (404, 405):
@@ -1188,6 +1272,16 @@ def _dashscope_rerank_url(base_url: str) -> str:
 
     parts = urlsplit(base_url)
     return urlunsplit((parts.scheme, parts.netloc, _DASHSCOPE_RERANK_PATH, "", ""))
+
+
+def _rerank_path(route: Any) -> str:
+    """自定义重排接口路径：model_config.params.rerank_path 优先，缺省 /rerank。
+
+    自建服务路径不同时（如 /api/rerank）可由模型配置填写；未配置时保持既有
+    Cohere/Jina 约定 {base_url}/rerank。
+    """
+    raw = str((getattr(route, "params", None) or {}).get("rerank_path") or "").strip()
+    return raw if raw.startswith("/") else "/rerank"
 
 
 def _rerank_payload(
@@ -1422,6 +1516,19 @@ class AsyncModelGateway(ModelGateway):
         self, messages: list[dict], *, route_key: str | None = None,
         usage_ctx: dict[str, Any] | None = None, **kw: Any,
     ) -> dict:
+        estimated = _estimate_messages_tokens(messages) + int(
+            kw.get("max_tokens") or getattr(self._settings, "llm_max_tokens_default", 2048))
+        quota = self._quota_begin(usage_ctx, estimated)
+        try:
+            return await self._chat_impl_async(
+                messages, route_key=route_key, usage_ctx=usage_ctx, **kw)
+        finally:
+            self._quota_end(quota)
+
+    async def _chat_impl_async(
+        self, messages: list[dict], *, route_key: str | None = None,
+        usage_ctx: dict[str, Any] | None = None, **kw: Any,
+    ) -> dict:
         route = self.resolve(CAPABILITY_CHAT, route_key)
         started = time.monotonic()
         payload: dict[str, Any] = {"model": route.model_name, "messages": messages}
@@ -1470,6 +1577,20 @@ class AsyncModelGateway(ModelGateway):
         }
 
     async def chat_stream(
+        self, messages: list[dict], *, route_key: str | None = None,
+        usage_ctx: dict[str, Any] | None = None, **kw: Any,
+    ) -> AsyncIterator[str]:
+        estimated = _estimate_messages_tokens(messages) + int(
+            kw.get("max_tokens") or getattr(self._settings, "llm_max_tokens_default", 2048))
+        quota = self._quota_begin(usage_ctx, estimated)
+        try:
+            async for piece in self._chat_stream_impl_async(
+                    messages, route_key=route_key, usage_ctx=usage_ctx, **kw):
+                yield piece
+        finally:
+            self._quota_end(quota)
+
+    async def _chat_stream_impl_async(
         self, messages: list[dict], *, route_key: str | None = None,
         usage_ctx: dict[str, Any] | None = None, **kw: Any,
     ) -> AsyncIterator[str]:
@@ -1532,6 +1653,20 @@ class AsyncModelGateway(ModelGateway):
         yield {"type": "delta", "text": piece}；流正常结束后 yield
         {"type": "finish", "finish_reason": "stop"|"length"|...}。
         """
+        estimated = _estimate_messages_tokens(messages) + int(
+            kw.get("max_tokens") or getattr(self._settings, "llm_max_tokens_default", 2048))
+        quota = self._quota_begin(usage_ctx, estimated)
+        try:
+            async for ev in self._chat_stream_trace_impl_async(
+                    messages, route_key=route_key, usage_ctx=usage_ctx, **kw):
+                yield ev
+        finally:
+            self._quota_end(quota)
+
+    async def _chat_stream_trace_impl_async(
+        self, messages: list[dict], *, route_key: str | None = None,
+        usage_ctx: dict[str, Any] | None = None, **kw: Any,
+    ) -> AsyncIterator[dict[str, Any]]:
         route = self.resolve(CAPABILITY_CHAT, route_key)
         started = time.monotonic()
         payload: dict[str, Any] = {"model": route.model_name, "messages": messages, "stream": True}
@@ -1600,6 +1735,20 @@ class AsyncModelGateway(ModelGateway):
         思考型模型的推理增量（reasoning_content）原样透传，
         由 agent 组装层决定展示策略（思考折叠面板）。
         """
+        estimated = _estimate_messages_tokens(messages) + int(
+            kw.get("max_tokens") or getattr(self._settings, "llm_max_tokens_default", 2048))
+        quota = self._quota_begin(usage_ctx, estimated)
+        try:
+            async for kind, piece in self._chat_stream_parts_impl_async(
+                    messages, route_key=route_key, usage_ctx=usage_ctx, **kw):
+                yield kind, piece
+        finally:
+            self._quota_end(quota)
+
+    async def _chat_stream_parts_impl_async(
+        self, messages: list[dict], *, route_key: str | None = None,
+        usage_ctx: dict[str, Any] | None = None, **kw: Any,
+    ) -> AsyncIterator[tuple[str, str]]:
         route = self.resolve(CAPABILITY_CHAT, route_key)
         started = time.monotonic()
         payload: dict[str, Any] = {"model": route.model_name, "messages": messages, "stream": True}
@@ -1655,7 +1804,18 @@ class AsyncModelGateway(ModelGateway):
         )
         self._breaker_success(route)
 
-    async def embed(self, texts: list[str], *, route_key: str | None = None) -> list[list[float]]:
+    async def embed(self, texts: list[str], *, route_key: str | None = None,
+                    usage_ctx: dict[str, Any] | None = None) -> list[list[float]]:
+        estimated = sum(_estimate_tokens(t) for t in texts)
+        quota = self._quota_begin(usage_ctx, estimated)
+        try:
+            return await self._embed_impl_async(texts, route_key=route_key,
+                                                usage_ctx=usage_ctx)
+        finally:
+            self._quota_end(quota)
+
+    async def _embed_impl_async(self, texts: list[str], *, route_key: str | None = None,
+                                usage_ctx: dict[str, Any] | None = None) -> list[list[float]]:
         route = self.resolve(CAPABILITY_EMBEDDING, route_key)
         if not texts:
             return []
@@ -1689,20 +1849,36 @@ class AsyncModelGateway(ModelGateway):
                     prompt_tokens += int(used)
             self._breaker_success(route)
         except ApiError:
-            self._record_usage(route, CAPABILITY_EMBEDDING, None, None, started, True, failed=True)
+            self._record_usage(route, CAPABILITY_EMBEDDING, None, None, started, True,
+                               failed=True, usage_ctx=usage_ctx)
             raise
         except Exception as exc:  # noqa: BLE001
-            self._record_usage(route, CAPABILITY_EMBEDDING, None, None, started, True, failed=True)
+            self._record_usage(route, CAPABILITY_EMBEDDING, None, None, started, True,
+                               failed=True, usage_ctx=usage_ctx)
             self._breaker_fail(route)
             raise ApiError(ERR_UNAVAILABLE, details={"op": "embeddings", "reason": str(exc)}) from exc
         self._record_usage(
             route, CAPABILITY_EMBEDDING,
             prompt_tokens, None, started, estimated=prompt_tokens is None,
+            usage_ctx=usage_ctx,
         )
         return vectors
 
     async def rerank(
         self, query: str, documents: list[str], *, route_key: str | None = None, top_n: int | None = None,
+        usage_ctx: dict[str, Any] | None = None,
+    ) -> list[dict]:
+        estimated = _estimate_tokens(query) + sum(_estimate_tokens(d) for d in documents)
+        quota = self._quota_begin(usage_ctx, estimated)
+        try:
+            return await self._rerank_impl_async(query, documents, route_key=route_key,
+                                                 top_n=top_n, usage_ctx=usage_ctx)
+        finally:
+            self._quota_end(quota)
+
+    async def _rerank_impl_async(
+        self, query: str, documents: list[str], *, route_key: str | None = None, top_n: int | None = None,
+        usage_ctx: dict[str, Any] | None = None,
     ) -> list[dict]:
         route = self.resolve(CAPABILITY_RERANK, route_key)
         if top_n is None and route.params.get("top_n") is not None:
@@ -1721,7 +1897,7 @@ class AsyncModelGateway(ModelGateway):
         try:
             try:
                 body = await _call(
-                    f"{route.base_url.rstrip('/')}/rerank",
+                    f"{route.base_url.rstrip('/')}{_rerank_path(route)}",
                     _rerank_payload("cohere", route.model_name, query, documents, top_n),
                     "rerank")
             except ApiError as exc:
@@ -1732,16 +1908,18 @@ class AsyncModelGateway(ModelGateway):
                     _rerank_payload("dashscope", route.model_name, query, documents, top_n),
                     "rerank-dashscope")
         except ApiError:
-            self._record_usage(route, CAPABILITY_RERANK, None, None, started, True, failed=True)
+            self._record_usage(route, CAPABILITY_RERANK, None, None, started, True,
+                               failed=True, usage_ctx=usage_ctx)
             raise
         except Exception as exc:  # noqa: BLE001
-            self._record_usage(route, CAPABILITY_RERANK, None, None, started, True, failed=True)
+            self._record_usage(route, CAPABILITY_RERANK, None, None, started, True,
+                               failed=True, usage_ctx=usage_ctx)
             self._breaker_fail(route)
             raise ApiError(ERR_UNAVAILABLE, details={"op": "rerank", "reason": str(exc)}) from exc
         self._record_usage(
             route, CAPABILITY_RERANK,
             _estimate_tokens(query) + sum(_estimate_tokens(d) for d in documents), None,
-            started, estimated=True,
+            started, estimated=True, usage_ctx=usage_ctx,
         )
         results = _rerank_results(body, documents)
         results.sort(key=lambda r: r["score"], reverse=True)

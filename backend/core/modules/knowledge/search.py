@@ -331,7 +331,9 @@ class KnowledgeSearchService:
 
         settings = get_settings()
         return Reranker(
-            lambda query, documents: gateway.rerank(query, documents, top_n=top_n),
+            lambda query, documents: gateway.rerank(
+                query, documents, top_n=top_n,
+                usage_ctx={"app_ref": "knowledge_search"}),
             top_n=top_n,
             max_candidates=settings.retrieval_rerank_candidates,
             model=route.model_name,

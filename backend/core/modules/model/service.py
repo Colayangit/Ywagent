@@ -228,6 +228,110 @@ class ModelQuotaService:
             } for r in rows],
         }
 
+    # ── 主体候选（配额/用量页的下拉数据） ──────────────────────────────────
+    # 内置应用标识（与调用方写在 usage_ctx 里的值保持一致）
+    BUILTIN_APP_REFS: tuple[tuple[str, str], ...] = (
+        ("knowledge_pipeline", "知识库加工（规划/清洗/向量化）"),
+        ("knowledge_chunk_semantic", "知识库语义分段"),
+        ("knowledge_search", "知识检索（重排/检索向量）"),
+        ("topology_webhook", "图谱 Webhook 导入"),
+    )
+
+    def list_subjects(self, session: Any, *, recent_app_limit: int = 20,
+                      recent_days: int = 30) -> dict[str, Any]:
+        """主体候选：用户（user_id）与应用（app_ref），供配额/用量页选择。
+
+        - users：sys_user 的 sys_user_id / username / display_name；
+        - apps：分组返回：内置应用 / API Key 所属应用（sys_api_key.owner_app）/
+          最近出现在 usage_log 的 app_ref（去重，按最近使用排序，最多 limit 条）。
+        """
+        from sqlalchemy import text as _text
+
+        users = [
+            {"user_id": int(r.user_id), "username": r.username,
+             "display_name": r.display_name}
+            for r in session.execute(_text(
+                "SELECT sys_user_id AS user_id, username, display_name "
+                "FROM public.sys_user ORDER BY sys_user_id"
+            )).mappings().all()
+        ]
+
+        api_key_apps = [str(r[0]) for r in session.execute(_text(
+            "SELECT DISTINCT owner_app FROM public.sys_api_key "
+            "WHERE owner_app IS NOT NULL AND owner_app <> '' ORDER BY owner_app"
+        )).all()]
+
+        builtin = [{"app_ref": ref, "label": label, "source": "builtin"}
+                   for ref, label in self.BUILTIN_APP_REFS]
+        builtin_refs = {b["app_ref"] for b in builtin}
+        api_key_refs = [ref for ref in api_key_apps if ref not in builtin_refs]
+
+        recent: list[dict[str, Any]] = []
+        since = utcnow() - timedelta(days=max(1, int(recent_days)))
+        rows = session.execute(_text(
+            "SELECT app_ref, count(*) AS calls, max(created_at) AS last_at "
+            "FROM public.usage_log "
+            "WHERE app_ref IS NOT NULL AND app_ref <> '' AND created_at >= :since "
+            "GROUP BY app_ref ORDER BY last_at DESC LIMIT :lim"
+        ), {"since": since, "lim": max(1, int(recent_app_limit))}).mappings().all()
+        taken = builtin_refs | set(api_key_refs)
+        for r in rows:
+            if str(r["app_ref"]) in taken:
+                continue
+            recent.append({"app_ref": str(r["app_ref"]), "calls": int(r["calls"] or 0),
+                           "last_at": iso_utc(_aware(r["last_at"])) if r["last_at"] else None,
+                           "source": "recent"})
+
+        return {
+            "users": users,
+            "apps": {
+                "builtin": builtin,
+                "api_key": [{"app_ref": ref, "source": "api_key"} for ref in api_key_refs],
+                "recent": recent,
+            },
+        }
+
+    # ── 配额主体归属（usage_ctx → 配额主体） ────────────────────────────────
+    @staticmethod
+    def subject_for_usage(usage_ctx: dict[str, Any] | None) -> tuple[str, str] | None:
+        """由模型调用的 usage_ctx 推导配额主体：app_ref → APP；user_id → USER。
+
+        空 usage_ctx 或两者都没有时返回 None（不限额）。调用方在 usage_ctx 中带
+        quota_checked=True 时表示已在上层检查过（OpenAPI 入口），网关不再重复。
+        """
+        ctx = usage_ctx or {}
+        if ctx.get("quota_checked"):
+            return None
+        app_ref = str(ctx.get("app_ref") or "").strip()
+        if app_ref:
+            return SUBJECT_APP, app_ref
+        user_id = ctx.get("user_id")
+        if user_id not in (None, "", 0):
+            return SUBJECT_USER, str(int(user_id))
+        if ctx.get("api_key_id"):
+            return SUBJECT_APP, f"apikey:{ctx['api_key_id']}"
+        return None
+
+    def begin_usage(self, session: Any, usage_ctx: dict[str, Any] | None,
+                    estimated_tokens: int = 0) -> dict[str, str] | None:
+        """按 usage_ctx 做配额检查 + 占用并发位；返回放行凭证（None 表示不限额）。"""
+        subject = self.subject_for_usage(usage_ctx)
+        if subject is None:
+            return None
+        subject_type, subject_ref = subject
+        self.check(session, subject_type=subject_type, subject_ref=subject_ref,
+                   estimated_tokens=estimated_tokens)
+        self.acquire_concurrency(session, subject_type=subject_type,
+                                 subject_ref=subject_ref)
+        return {"subject_type": subject_type, "subject_ref": subject_ref}
+
+    @staticmethod
+    def end_usage(quota: dict[str, str] | None) -> None:
+        """释放并发位（与 begin_usage 成对，异常/流中断也调用）。"""
+        if quota:
+            ModelQuotaService.release_concurrency(
+                quota["subject_type"], quota["subject_ref"])
+
     # ── 配额检查 / 并发 ────────────────────────────────────────────────────
     def check(self, session: Any, *, subject_type: str, subject_ref: str,
               estimated_tokens: int = 0, at: datetime | None = None) -> dict:

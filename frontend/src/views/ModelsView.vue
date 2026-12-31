@@ -39,6 +39,8 @@ import {
   type ModelCapabilitySpec,
   type ProviderModelDto,
   setDefaultModelRoute,
+  fetchModelSubjects,
+  type ModelSubjectDto,
 } from '@/api/endpoints'
 import type { ModelUsageDto } from '@/api/types'
 
@@ -145,7 +147,7 @@ async function load(): Promise<void> {
     loading.value = false
   }
 }
-onMounted(load)
+onMounted(() => { void load(); void loadSubjects() })
 
 /* ---------- 调用用量 ---------- */
 function isoDate(d: Date): string {
@@ -158,12 +160,49 @@ const today = new Date()
 const weekAgo = new Date(today.getTime() - 6 * 86400_000)
 const usageType = ref<'USER' | 'APP'>('USER')
 const usageRef = ref('')
+
+/* 主体候选（配额/用量页的下拉）：用户 + 应用（内置/API Key/最近用量） */
+const subjects = ref<ModelSubjectDto | null>(null)
+let subjectsLoaded = false
+async function loadSubjects(): Promise<void> {
+  if (subjectsLoaded) return
+  try {
+    subjects.value = await fetchModelSubjects()
+    subjectsLoaded = true
+  } catch {
+    /* 候选加载失败不阻断手填 */
+  }
+}
+function userOptions(): Array<{ value: string; label: string }> {
+  return (subjects.value?.users ?? []).map((u) => ({
+    value: String(u.userId ?? ''),
+    label: `${String(u.userId ?? '')} · ${String(u.username ?? '')}${u.displayName ? '（' + u.displayName + '）' : ''}`,
+  }))
+}
+function appOptions(): Array<{ value: string; label: string; group: string }> {
+  const apps = subjects.value?.apps
+  const out: Array<{ value: string; label: string; group: string }> = []
+  for (const a of apps?.builtin ?? []) {
+    out.push({ value: a.appRef, label: `[内置] ${a.appRef}` + (a.label ? `（${a.label}）` : ''), group: '内置应用' })
+  }
+  for (const a of apps?.apiKey ?? []) {
+    out.push({ value: a.appRef, label: `[API Key] ${a.appRef}`, group: 'API Key 所属应用' })
+  }
+  for (const a of apps?.recent ?? []) {
+    out.push({ value: a.appRef, label: `[最近用量] ${a.appRef}` + (a.calls ? `（${a.calls} 次）` : ''), group: '最近用量出现过' })
+  }
+  return out
+}
+const quotaSubjectOptions = computed(() =>
+  quotaForm.subjectType === 'USER' ? userOptions() : appOptions().map((a) => ({ value: a.value, label: a.label })))
 const usageStart = ref(isoDate(weekAgo))
 const usageEnd = ref(isoDate(today))
 const usageBusy = ref(false)
 const usageError = ref('')
 const usage = ref<ModelUsageDto | null>(null)
 
+const usageSubjectOptions = computed(() =>
+  usageType.value === 'USER' ? userOptions() : appOptions())
 const usageColumns: TableColumn[] = [
   { key: 'day', title: '日期', width: '140px', mono: true },
   { key: 'calls', title: '调用次数', width: '120px', mono: true },
@@ -209,6 +248,7 @@ const providerSaving = ref(false)
 const providerTesting = ref(false)
 const providerTarget = ref<AdminRow | null>(null)
 const providerTestResult = ref('')
+const providerTestKind = ref<'' | 'ok' | 'hint' | 'fail'>('')
 const providerForm = reactive({
   name: '',
   baseUrl: '',
@@ -220,6 +260,7 @@ const providerForm = reactive({
 function openProvider(row?: AdminRow): void {
   providerTarget.value = row ?? null
   providerTestResult.value = ''
+  providerTestKind.value = ''
   Object.assign(providerForm, row ? {
     name: String(row.name ?? ''),
     baseUrl: String(row.baseUrl ?? ''),
@@ -292,11 +333,19 @@ async function runProviderTest(): Promise<void> {
           baseUrl: providerForm.baseUrl.trim(),
           apiKey: providerForm.apiKey.trim() || null,
         })
-    providerTestResult.value = result.ok
-      ? `连接成功：${String(result.detail ?? 'reachable')}（${String(result.latencyMs ?? 0)} ms）`
-      : `连接失败：${String(result.detail ?? '未知原因')}`
+    if (result.ok) {
+      providerTestResult.value = `连接成功：${String(result.detail ?? 'reachable')}（${String(result.latencyMs ?? 0)} ms）`
+      providerTestKind.value = 'ok'
+    } else if ((result as unknown as Record<string, unknown>).modelsUnsupported) {
+      providerTestResult.value = String(result.detail ?? '该供应商未提供 /models 模型清单接口（自定义服务可忽略；保存后到「模型」页手填模型名并点「测试连接」验证）')
+      providerTestKind.value = 'hint'
+    } else {
+      providerTestResult.value = `连接失败：${String(result.detail ?? '未知原因')}`
+      providerTestKind.value = 'fail'
+    }
   } catch (e) {
     providerTestResult.value = message(e, '连接测试失败')
+    providerTestKind.value = 'fail'
   } finally {
     providerTesting.value = false
   }
@@ -1184,7 +1233,10 @@ async function toggleQuota(row: AdminRow, next = !Boolean(row.enabled)): Promise
             <option value="APP">应用</option>
           </select>
         </label>
-        <BaseInput v-model="usageRef" label="主体标识（用户 ID / 应用标识）" placeholder="例如：12 或 ops-console" />
+        <BaseInput v-model="usageRef" label="主体标识（用户 ID / 应用标识）" placeholder="例如：12 或 ops-console，可从下拉候选选择" list="usage-subject-options" />
+        <datalist id="usage-subject-options">
+          <option v-for="o in usageSubjectOptions" :key="o.value" :value="o.value">{{ o.label }}</option>
+        </datalist>
         <label class="field">
           <span>起始日期</span>
           <input v-model="usageStart" type="date" />
@@ -1215,7 +1267,7 @@ async function toggleQuota(row: AdminRow, next = !Boolean(row.enabled)): Promise
       <div class="form">
         <BaseInput v-model="providerForm.name" label="供应商名称" placeholder="如：内网 OpenAI 网关 / 智谱 / DeepSeek" />
         <BaseInput v-model="providerForm.baseUrl" label="Base URL（OpenAI 兼容）" placeholder="https://api.example.com/v1" />
-        <p class="hint">填服务根地址；兼容 OpenAI 的 Chat / Embeddings / Rerank 协议。</p>
+        <p class="hint">填服务根地址；兼容 OpenAI 的 Chat / Embeddings / Rerank 协议。自建重排等自定义服务请填根地址（如 http://localhost:8010，不要带 /v1），平台请求 {Base URL}/rerank（路径可在模型配置里改）。</p>
         <BaseInput
           v-model="providerForm.apiKey"
           type="password"
@@ -1236,7 +1288,7 @@ async function toggleQuota(row: AdminRow, next = !Boolean(row.enabled)): Promise
           />
           <em>{{ providerForm.enabled === 'true' ? '启用' : '停用' }}</em>
         </div>
-        <p v-if="providerTestResult" class="test-result" :class="{ ok: providerTestResult.startsWith('连接成功') }">
+        <p v-if="providerTestResult" class="test-result" :class="{ ok: providerTestKind === 'ok', hint: providerTestKind === 'hint', fail: providerTestKind === 'fail' }">
           {{ providerTestResult }}
         </p>
         <p class="hint">密钥加密保存，只显示「已设置/未设置」。内网地址若被出站策略拒绝，需先放行。</p>
@@ -1448,7 +1500,7 @@ async function toggleQuota(row: AdminRow, next = !Boolean(row.enabled)): Promise
         <p class="hint">回退模型只在主模型熔断时启用；必须与主模型同能力，且不能选择主模型本身。</p>
         <div class="grid">
           <BaseInput v-if="routeTarget" v-model="routeForm.priority" label="优先级（越大越优先）" />
-          <BaseInput v-model="routeForm.quotaRef" label="配额引用（可选）" placeholder="对应配额主体标识" />
+          <BaseInput v-model="routeForm.quotaRef" label="配额引用（暂未生效）" placeholder="预留字段，后续按需接入路由级配额" />
         </div>
         <div class="switch-field">
           <span>路由状态</span>
@@ -1479,9 +1531,13 @@ async function toggleQuota(row: AdminRow, next = !Boolean(row.enabled)): Promise
         <BaseInput
           v-model="quotaForm.subjectRef"
           label="主体标识"
-          placeholder="如：incident-agent / 用户 ID"
+          placeholder="如：incident-agent / 用户 ID（可从下拉候选选择）"
           :disabled="Boolean(quotaTarget)"
+          list="quota-subject-options"
         />
+        <datalist id="quota-subject-options">
+          <option v-for="o in quotaSubjectOptions" :key="o.value" :value="o.value">{{ o.label }}</option>
+        </datalist>
         <div class="grid">
           <BaseInput v-model="quotaForm.maxConcurrency" label="最大并发" />
           <BaseInput v-model="quotaForm.qpsLimit" label="QPS 限制（可选）" />
@@ -1499,7 +1555,7 @@ async function toggleQuota(row: AdminRow, next = !Boolean(row.enabled)): Promise
           />
           <em>{{ quotaForm.enabled === 'true' ? '启用' : '停用' }}</em>
         </div>
-        <p class="hint">主体创建后不可修改；配额按日自然日累计 token，达到阈值记告警，超过上限拒绝调用。</p>
+        <p class="hint">主体创建后不可修改；配额按日自然日累计 token，达到阈值记告警，超过上限拒绝调用。用户主体标识填 sys_user_id（如 1）；应用主体填 app_ref（API Key 的所属应用或内置应用标识，如 knowledge_pipeline / knowledge_search）。</p>
       </div>
       <template #footer>
         <BaseButton @click="quotaOpen = false">取消</BaseButton>
@@ -1700,6 +1756,8 @@ async function toggleQuota(row: AdminRow, next = !Boolean(row.enabled)): Promise
 .check input { accent-color: var(--acc); }
 .test-result { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); color: var(--sev); font-size: 12px; line-height: 1.6; word-break: break-all; }
 .test-result.ok { color: var(--ok); }
+.test-result.hint { color: var(--warn, #e3bd78); border-color: color-mix(in srgb, var(--warn, #e3bd78) 40%, var(--line)); }
+.test-result.fail { color: var(--sev); }
 .spacer { flex: 1; }
 .usage { display: flex; flex-direction: column; gap: 12px; padding-top: 16px; }
 .usage-form { display: grid; grid-template-columns: 130px minmax(220px, 1fr) 160px 170px auto; gap: 12px; align-items: end; }

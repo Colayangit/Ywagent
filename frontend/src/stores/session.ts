@@ -25,6 +25,7 @@ const RUN_ERROR_TEXT: Record<string, string> = {
   'AGENT-1002': '当前会话已有运行中的任务，请稍后再试',
   'AUTH-1403': '无权访问该会话或资源',
   'COMMON-0500': '服务内部错误，请稍后重试',
+  'MODEL-1403': '模型调用配额已超限（当日 Token 上限、QPS 或并发数），请稍后再试或联系管理员调整配额',
 }
 
 export const useSessionStore = defineStore('session', () => {
@@ -171,7 +172,10 @@ export const useSessionStore = defineStore('session', () => {
         finishStreaming()
         clearRunGeneratingFiles()
         const code = String(d.code ?? d.error_code ?? '')
-        runNotice.value = Object.hasOwn(RUN_ERROR_TEXT, code) ? RUN_ERROR_TEXT[code] : '本次运行失败，请稍后重试'
+        const serverMessage = typeof d.message === 'string' ? d.message.trim() : ''
+        runNotice.value = Object.hasOwn(RUN_ERROR_TEXT, code)
+          ? RUN_ERROR_TEXT[code]
+          : (serverMessage || '本次运行失败，请稍后重试')
         runNoticeTone.value = 'error'
         break
       }

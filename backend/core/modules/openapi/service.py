@@ -103,6 +103,8 @@ def _usage_ctx(ctx: AuthContext) -> dict[str, Any]:
         "user_id": int(ctx.user_id) if ctx.user_id else None,
         "app_ref": ctx.app_ref,
         "api_key_id": ctx.api_key_id,
+        # 本入口已在 prepare() 中统一做配额检查（_acquire_quota），网关不重复扣
+        "quota_checked": True,
     }
 
 

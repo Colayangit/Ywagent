@@ -66,8 +66,16 @@ _CAPABILITY_SPECS: tuple[dict[str, Any], ...] = (
                 "placeholder": "如 5（留空=由调用方决定）",
                 "help": "调用方未显式传 top_n 时使用；知识检索通常取 5~20。",
             },
+            {
+                "key": "rerank_path",
+                "label": "重排接口路径（可选）",
+                "type": "string",
+                "max_length": 128,
+                "placeholder": "/rerank 或 /api/rerank（留空用默认 /rerank）",
+                "help": "自建重排服务路径不同时填写；以 / 开头。Base URL 填服务根地址，平台请求 {Base URL}{路径}。",
+            },
         ],
-        "hint": "填了默认 top_n 后，调用方不传参时会按该值截断；传参仍以调用方为准。",
+        "hint": "填了默认 top_n 后，调用方不传参时会按该值截断；传参仍以调用方为准。自建服务默认请求 {Base URL}/rerank，路径不同可填写「重排接口路径」。",
     },
     {
         "capability": "OCR",
@@ -202,6 +210,8 @@ def _check_field(field: dict[str, Any], value: Any) -> Any:
     limit = int(field.get("max_length") or 64)
     if len(text) > limit:
         raise _invalid(key, "too_long", max_length=limit)
+    if key == "rerank_path" and text and not text.startswith("/"):
+        raise _invalid(key, "must_start_with_slash")
     return text
 
 

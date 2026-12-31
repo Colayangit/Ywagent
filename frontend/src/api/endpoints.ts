@@ -1382,6 +1382,25 @@ export function rollbackDeployment(id: number, reason?: string | null): Promise<
 }
 
 export function fetchModelQuotas(): Promise<AdminRow[]> { return request('/api/v1/model-quotas') }
+/** 配额/用量页主体标识候选：用户 + 应用（内置 / API Key 所属应用 / 最近用量出现） */
+export interface ModelSubjectApp {
+  appRef: string
+  label?: string
+  source?: string
+  calls?: number
+  lastAt?: string
+}
+export interface ModelSubjectDto {
+  users: Array<{ userId: number; username: string; displayName: string }>
+  apps: {
+    builtin: ModelSubjectApp[]
+    apiKey: ModelSubjectApp[]
+    recent: ModelSubjectApp[]
+  }
+}
+export function fetchModelSubjects(): Promise<ModelSubjectDto> {
+  return request('/api/v1/model-subjects')
+}
 
 /** GET /model-usage：按主体与时间窗汇总调用次数与 token */
 export function fetchModelUsage(params: {

@@ -811,7 +811,8 @@ def _llm_complete(route_key: str | None, messages: list[dict[str, str]]) -> str:
     from backend.core.engines.model_gateway.engine import ModelGateway
 
     result = ModelGateway().chat(
-        messages, route_key=route_key, max_tokens=4096, temperature=0.1)
+        messages, route_key=route_key, max_tokens=4096, temperature=0.1,
+        usage_ctx={"app_ref": "knowledge_pipeline"})
     return str(result.get("content") or "")
 
 
@@ -2046,7 +2047,7 @@ def resolve_embed_route() -> tuple[Callable[[list[str]], list[list[float]]], str
         raise
 
     def _embed(texts: list[str]) -> list[list[float]]:
-        return gateway.embed(texts)
+        return gateway.embed(texts, usage_ctx={"app_ref": "knowledge_pipeline"})
 
     if route.config_id is None:
         # 环境变量兜底路由无 config_id：集合名用稳定占位（模型版本集合演进 TODO）

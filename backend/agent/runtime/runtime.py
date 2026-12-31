@@ -327,6 +327,10 @@ class AgentRuntime:
     ) -> RunContext:
         run = self._get_run(run_public_id)
         run_token = self._run_tokens.get(run_public_id, "")
+        try:
+            owner_user_id = int(self.memory.require_session(session_public_id).user_id)
+        except Exception:  # noqa: BLE001 —— 会话归属读取失败不阻断运行，仅缺归因
+            owner_user_id = None
         ctx = RunContext(
             run_pk=run.run_id, run_public_id=run_public_id,
             session_public_id=session_public_id,
@@ -335,6 +339,7 @@ class AgentRuntime:
             message_text=message_text,
             resolved_candidate=resolved_candidate, run_token=run_token,
             perm_version=int(run.perm_version or 0),
+            user_id=owner_user_id,
             images=[dict(img) for img in (images or [])],
         )
         ctx.emit = lambda event, payload, restricted=True: self.emit(
@@ -483,7 +488,8 @@ class AgentRuntime:
             # （无限流/超大响应）把决策线程拖入紧循环（GIL 饥饿拖死主循环）。
             budget = 4000
             async for delta in gateway.chat_stream(messages, route_key=chat_route,
-                                                   max_tokens=256):
+                                                   max_tokens=256,
+                                                   usage_ctx={"user_id": ctx.user_id}):
                 budget -= len(delta)
                 if budget <= 0:
                     return
